@@ -23,7 +23,7 @@ Paths in the destination are relative to its project root.
 | `GEMINI.md` | `GEMINI.md` | Gemini entrypoint to `AGENTS.md` |
 | `.agents/skills/` | `.agents/skills/` | Canonical skills, references, metadata, and included licenses |
 | `.claude/skills/` | `.claude/skills/` | Thin adapters to the canonical skills |
-| `.claude/agents/` | `.claude/agents/` | Four roleless model/effort presets |
+| `.claude/agents/` | `.claude/agents/` | Five roleless model/effort presets |
 | `presets/codex-config.toml` | Merge into `.codex/config.toml` only when compatible | Optional working-default executor settings; preserve unrelated settings |
 | `docs/engineering/AI_ORCHESTRATION.md` | Same path | Delegation tiers, model preferences, context handoff, verification |
 | `docs/engineering/DEVELOPMENT_WORKFLOW.md` | Same path | From request to result, checks, decisions, handoff |
@@ -48,7 +48,7 @@ Each skill's `SKILL.md` defines its trigger and workflow. Installation alone doe
 
 Only the four listed skills are bundled. User-global skills or plugins available in the maintainer's session are not transferred or guaranteed in a destination. Discover the actual skill catalog there; add another portable skill only for a demonstrated reusable need, with its canonical resources and adapters.
 
-The orchestrator and working executor have distinct responsibilities. The fixed working defaults remain GPT-6.1 Sol medium and Sonnet 5.5 high; [AI_ORCHESTRATION.md](docs/engineering/AI_ORCHESTRATION.md) owns orchestrator settings, model tables, tier gates, and launch details. The Claude presets remain `sonnet-high`, `opus-medium`, `opus-high`, and `opus-max`. Select coherent assignments before scheduling them; dependent stages may be delegated sequentially. Stronger models resolve justified narrow questions, then ordinary follow-up returns to the working default. There is no prescribed agent count or artificial limit.
+The orchestrator and working executor have distinct responsibilities. The fixed working defaults remain GPT-6.1 Sol medium and Sonnet 5.5 high, with GPT-6 Luna max and Haiku 5.5 high for tier-1 collection and mechanical work; [AI_ORCHESTRATION.md](docs/engineering/AI_ORCHESTRATION.md) owns orchestrator settings, model tables, tier gates, and launch details. The Claude presets are `haiku-high`, `sonnet-high`, `opus-medium`, `opus-high`, and `opus-max`. Select coherent assignments before scheduling them; dependent stages may be delegated sequentially. Most assignments are tier 1 or tier 2; stronger models answer one narrow question each, then ordinary follow-up returns to the working default. There is no prescribed agent count or artificial limit.
 
 Check actual session capabilities and relevant overrides before launching. Stored preferences and optional defaults do not prove which settings executed or override client restrictions. The Codex fragment is kept outside `.codex/` so maintaining this source does not silently activate project settings.
 

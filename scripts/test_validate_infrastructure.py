@@ -16,7 +16,7 @@ POLICY = """# Synthetic routing fixture
 
 | Tier | Preset | Model | Effort | Selection within tier |
 | --- | --- | --- | --- | --- |
-| 1 | `sonnet-high` | Sonnet 5.5 | high | Determined. |
+| 1 | `haiku-high` | Haiku 5.5 | high | Collection. |
 | 2 | `sonnet-high` | Sonnet 5.5 | high | Default. |
 | 3 | `opus-medium` | Opus 5.5 | medium | Focused. |
 | 3 | `opus-high` | Opus 5.5 | high | Focused with limited checks. |
@@ -44,6 +44,7 @@ class ValidatorTests(unittest.TestCase):
     def routing_fixture(self):
         self.write("docs/engineering/AI_ORCHESTRATION.md", POLICY)
         for name, model, effort in (
+            ("haiku-high", "claude-haiku-5-5", "high"),
             ("sonnet-high", "claude-sonnet-5-5", "high"),
             ("opus-medium", "claude-opus-5-5", "medium"),
             ("opus-high", "claude-opus-5-5", "high"),

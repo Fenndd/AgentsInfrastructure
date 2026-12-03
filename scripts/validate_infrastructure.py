@@ -22,7 +22,7 @@ CODEX_ROWS = [
     ("4", "gpt-6-astra", "high"),
 ]
 CLAUDE_ROWS = [
-    ("1", "sonnet-high", "Sonnet 5.5", "high"),
+    ("1", "haiku-high", "Haiku 5.5", "high"),
     ("2", "sonnet-high", "Sonnet 5.5", "high"),
     ("3", "opus-medium", "Opus 5.5", "medium"),
     ("3", "opus-high", "Opus 5.5", "high"),
