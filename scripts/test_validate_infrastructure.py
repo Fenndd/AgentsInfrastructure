@@ -1,5 +1,6 @@
 """Regression tests for the optional source checker; no product test suite."""
 from pathlib import Path
+import json
 import tempfile
 import unittest
 
@@ -29,7 +30,28 @@ POLICY = """# Synthetic routing fixture
 | `verifier` | 2 | Sonnet 5.5 | medium | Read, Grep, Glob, Bash | Verify. |
 | `scout` | 1 | Haiku 5.5 | high | Read, Grep, Glob | Search. |
 | `Explore` | 1 | Haiku 5.5 | high | Read, Grep, Glob | Override. |
+
+| Agent | Tier | Model | Effort | Use |
+| --- | --- | --- | --- | --- |
+| `luna_max` | 1 | `gpt-6-luna` | max | Collection. |
+| `sol_medium` | 2 | `gpt-6.1-sol` | medium | Default. |
+| `sol_medium_lean` | 2 | `gpt-6.1-sol` | medium | Lean. |
+| `sol_high` | 3 | `gpt-6.1-sol` | high | Focused. |
+| `astra_high` | 4 | `gpt-6-astra` | high | Exceptional. |
+| `reviewer` | 2 | `gpt-6.1-sol` | medium | Review. |
+| `verifier` | 2 | `gpt-6.1-sol` | medium | Verify. |
+| `scout` | 1 | `gpt-6-luna` | max | Search. |
+| `explorer` | 1 | `gpt-6-luna` | max | Override. |
 """
+
+LEAN_FEATURES = "\n[features]\napps = false\nplugins = false\nmemories = false\n"
+
+
+def codex_agent(name, model, effort, read_only=False, features=None):
+    desc = "Tier read-only role." if read_only else "Tier role."
+    feats = LEAN_FEATURES if features is None and (read_only or name.endswith("_lean")) else (features or "")
+    return (f'name = "{name}"\ndescription = "{desc}"\nmodel = "{model}"\nmodel_reasoning_effort = "{effort}"\n'
+            f'developer_instructions = """Read SUBAGENT_DUTIES.md."""\n{feats}')
 
 CODEX_FRAGMENT = '''[agents]
 default_subagent_model = "gpt-6.1-sol"
@@ -67,6 +89,35 @@ class ValidatorTests(unittest.TestCase):
         ):
             extra = f"tools: {tools}\n" if tools else ""
             self.write(f".claude/agents/{name}.md", f"---\nname: {name}\nmodel: {model}\neffort: {effort}\n{extra}---\nRead SUBAGENT_DUTIES.md.\n")
+        for name, _, model, effort, read_only in checker.CODEX_AGENT_ROWS:
+            self.write(f".codex/agents/{name}.toml", codex_agent(name, model, effort, read_only))
+
+    def test_codex_agent_drift(self):
+        self.routing_fixture()
+        self.assertEqual(checker.check_routing(self.root), [])
+        self.write(".codex/agents/sol_high.toml", codex_agent("sol_high", "gpt-6.1-sol", "max"))
+        self.write(".codex/agents/reviewer.toml", codex_agent("reviewer", "gpt-6.1-sol", "medium", read_only=False))
+        self.write(".codex/agents/scout.toml", codex_agent("scout", "gpt-6-luna", "max", True, features="\n"))
+        self.write(".codex/agents/extra.toml", 'name = "other"\n')
+        self.write(".codex/agents/explorer.toml", "not = [toml")
+        errors = "\n".join(checker.check_routing(self.root))
+        for text in ("sol_high: model/effort differs", "reviewer: description must say read-only",
+                     "scout: expected [features]", "inventory must be exactly", "extra.toml: name must equal",
+                     "explorer.toml: invalid TOML"):
+            self.assertIn(text, errors)
+
+    def test_codex_hooks_registration(self):
+        self.write(".claude/hooks/usage_guard.py")
+        good = {"type": "command", "command": "python3 .claude/hooks/usage_guard.py --client codex",
+                "commandWindows": "python .claude/hooks/usage_guard.py --client codex"}
+        events = checker.USAGE_GUARD_EVENTS
+        self.write(".codex/hooks.json", json.dumps({"hooks": {e: [{"hooks": [good]}] for e in events}}))
+        self.assertEqual(checker.check_codex_hooks(self.root), [])
+        bad = dict(good, commandWindows="python .claude/hooks/usage_guard.py")
+        self.write(".codex/hooks.json", json.dumps({"hooks": {e: [{"hooks": [bad if e == "PostToolUse" else good]}] for e in events}}))
+        self.assertEqual(len(checker.check_codex_hooks(self.root)), 1)
+        self.write(".codex/hooks.json", "{bad")
+        self.assertIn("invalid JSON", checker.check_codex_hooks(self.root)[0])
 
     def skills_fixture(self):
         self.write(".agents/skills/example/SKILL.md", '---\nname: "example"\ndescription: "Synthetic skill."\n---\n')

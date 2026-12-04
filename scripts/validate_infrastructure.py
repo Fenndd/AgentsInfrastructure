@@ -39,6 +39,22 @@ ROLE_ROWS = [
     ("Explore", "1", "Haiku 5.5", "high", ("Read", "Grep", "Glob")),
 ]
 LEAN_TOOLS = ("Read", "Edit", "Write", "Bash", "Grep", "Glob")
+# Codex custom agents in .codex/agents/: (name, tier, model, effort, read-only).
+# Codex has no per-agent tool list; a read-only role says "read-only" in its
+# description (the usage guard relies on that) and lean/role agents switch
+# off apps, plugins and memories.
+CODEX_AGENT_ROWS = [
+    ("luna_max", "1", "gpt-6-luna", "max", False),
+    ("sol_medium", "2", "gpt-6.1-sol", "medium", False),
+    ("sol_medium_lean", "2", "gpt-6.1-sol", "medium", False),
+    ("sol_high", "3", "gpt-6.1-sol", "high", False),
+    ("astra_high", "4", "gpt-6-astra", "high", False),
+    ("reviewer", "2", "gpt-6.1-sol", "medium", True),
+    ("verifier", "2", "gpt-6.1-sol", "medium", True),
+    ("scout", "1", "gpt-6-luna", "max", True),
+    ("explorer", "1", "gpt-6-luna", "max", True),
+]
+CODEX_LEAN_FEATURES = {"apps": False, "plugins": False, "memories": False}
 WRITING_TOOLS = {"Edit", "Write", "NotebookEdit"}
 # Always-loaded or executor-loaded files stay small; rarely used rules live in
 # on-demand documents and skills. Byte budgets guard against regrowth.
@@ -46,10 +62,11 @@ CONTEXT_BUDGETS = {
     "templates/AGENTS.md": 8000,
     "docs/engineering/SUBAGENT_DUTIES.md": 4000,
     ".claude/agents/*.md": 1300,
+    ".codex/agents/*.toml": 1800,
 }
 REQUIRED_SOURCES = {
     "templates/AGENTS.md", "CLAUDE.md", "GEMINI.md", ".agents/skills/",
-    ".claude/skills/", ".claude/agents/", ".claude/hooks/", ".claude/settings.json", ".editorconfig", ".gitattributes",
+    ".claude/skills/", ".claude/agents/", ".claude/hooks/", ".claude/settings.json", ".codex/agents/", ".codex/hooks.json", ".editorconfig", ".gitattributes",
     ".gitignore", "docs/engineering/AI_ORCHESTRATION.md", "docs/engineering/USAGE_GUARD.md",
     "docs/engineering/DEVELOPMENT_WORKFLOW.md", "docs/engineering/TASK_FORMAT.md",
     "docs/engineering/SUBAGENT_DUTIES.md",
@@ -222,6 +239,7 @@ def check_routing(root: Path) -> list[str]:
                     errors.append(f"Claude preset {name}: read-only role lists a writing tool")
         except ValueError as exc:
             errors.append(f"Claude preset {name}: {exc}")
+    errors += check_codex_agents(root, text)
     config = root / "presets/codex-config.toml"
     if config.exists():
         try:
@@ -237,6 +255,44 @@ def check_routing(root: Path) -> list[str]:
         except tomllib.TOMLDecodeError as exc:
             errors.append(f"presets/codex-config.toml: invalid TOML: {exc}")
     return sorted(set(errors))
+
+
+def check_codex_agents(root: Path, policy: str) -> list[str]:
+    """`.codex/agents/*.toml` must match the policy's Codex agent table and CODEX_AGENT_ROWS."""
+    errors = []
+    rows = [tuple(c.strip("`") for c in row[:4]) for row in table_rows(policy, "| Agent | Tier | Model | Effort | Use |") if len(row) == 5]
+    if rows != [row[:4] for row in CODEX_AGENT_ROWS]:
+        errors.append("Codex agent table differs from approved agent/tier/model/effort combinations")
+    directory = root / ".codex/agents"
+    if not directory.is_dir():
+        return errors
+    agents = {}
+    for path in sorted(directory.glob("*.toml")):
+        try:
+            values = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+        except tomllib.TOMLDecodeError as exc:
+            errors.append(f"{path.relative_to(root).as_posix()}: invalid TOML: {exc}")
+            continue
+        if values.get("name") != path.stem:
+            errors.append(f"{path.relative_to(root).as_posix()}: name must equal the file name")
+        if any(not values.get(k) for k in ("name", "description", "developer_instructions")):
+            errors.append(f"{path.relative_to(root).as_posix()}: name, description and developer_instructions are required")
+        if "SUBAGENT_DUTIES.md" not in values.get("developer_instructions", ""):
+            errors.append(f"{path.relative_to(root).as_posix()}: executor profile must point to SUBAGENT_DUTIES.md")
+        agents[path.stem] = values
+    if set(agents) != {row[0] for row in CODEX_AGENT_ROWS}:
+        errors.append("Codex agent inventory must be exactly: " + ", ".join(sorted(r[0] for r in CODEX_AGENT_ROWS)))
+    for name, _, model, effort, read_only in CODEX_AGENT_ROWS:
+        values = agents.get(name)
+        if values is None:
+            continue
+        if (values.get("model"), values.get("model_reasoning_effort")) != (model, effort):
+            errors.append(f"Codex agent {name}: model/effort differs from policy")
+        if ("read-only" in values.get("description", "").lower()) != read_only:
+            errors.append(f"Codex agent {name}: description must {'' if read_only else 'not '}say read-only")
+        if (read_only or name.endswith("_lean")) and values.get("features") != CODEX_LEAN_FEATURES:
+            errors.append(f"Codex agent {name}: expected [features] apps, plugins and memories false")
+    return errors
 
 
 def check_context(root: Path) -> list[str]:
@@ -284,6 +340,28 @@ def check_hooks(root: Path) -> list[str]:
     return errors
 
 
+def check_codex_hooks(root: Path) -> list[str]:
+    """`.codex/hooks.json` must register the canonical usage guard in Codex mode for every guard event."""
+    path = root / ".codex/hooks.json"
+    if not path.is_file() or not (root / ".claude/hooks/usage_guard.py").is_file():
+        return []
+    try:
+        hooks = json.loads(path.read_text(encoding="utf-8-sig")).get("hooks", {})
+    except (json.JSONDecodeError, AttributeError) as exc:
+        return [f".codex/hooks.json: invalid JSON or shape: {exc}"]
+    registered = set()
+    for event, groups in (hooks.items() if isinstance(hooks, dict) else []):
+        for group in groups if isinstance(groups, list) else []:
+            for hook in group.get("hooks", []) if isinstance(group, dict) else []:
+                if not isinstance(hook, dict):
+                    continue
+                commands = [hook.get("command", ""), hook.get("commandWindows", "")]
+                if all(".claude/hooks/usage_guard.py" in c and "--client codex" in c for c in commands):
+                    registered.add(event)
+    return [f".codex/hooks.json: usage_guard.py --client codex (command and commandWindows) is not registered for {e}"
+            for e in USAGE_GUARD_EVENTS if e not in registered]
+
+
 def check_skill_scripts(root: Path) -> list[str]:
     """Skill-referenced scripts must exist inside the skill so a copy of .agents/skills/ is complete."""
     errors = []
@@ -296,7 +374,8 @@ def check_skill_scripts(root: Path) -> list[str]:
 
 def validate(root: Path) -> list[str]:
     errors = []
-    for check in (check_payload, check_skills, check_routing, check_links, check_context, check_skill_scripts, check_hooks):
+    for check in (check_payload, check_skills, check_routing, check_links, check_context, check_skill_scripts, check_hooks,
+                  check_codex_hooks):
         errors.extend(check(root))
     return errors
 

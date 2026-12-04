@@ -10,7 +10,7 @@ Own content is MIT-licensed ([LICENSE](LICENSE)); bundled third-party skills kee
 
 This folder is the source template for the user's AI-assisted development infrastructure. Maintain reusable instructions and processes here, then transfer them to an existing or new project when the user requests it. No concrete product is developed here.
 
-The infrastructure contains shared repository rules, task and verification workflows, task-based model routing, Claude Code model/effort presets, reusable skills, and a usage guard hook. An optional Codex configuration fragment supplies executor defaults in compatible clients. It does not install clients, configure accounts, or enable tools and permissions. Active user and session instructions take precedence.
+The infrastructure contains shared repository rules, task and verification workflows, task-based model routing, Claude Code and Codex model/effort presets, reusable skills, and a usage guard hook for both clients. An optional Codex configuration fragment supplies executor defaults in compatible clients. It does not install clients, configure accounts, or enable tools and permissions. Active user and session instructions take precedence.
 
 ## Transfer Payload
 
@@ -26,6 +26,8 @@ Paths in the destination are relative to its project root.
 | `.claude/agents/` | `.claude/agents/` | Roleless tier presets (including a lean code worker), read-only role presets, and an `Explore` override |
 | `.claude/hooks/` | `.claude/hooks/` | Usage guard: hook, detached `/usage` reader and one-time setup script (the reader is Windows-only) |
 | `.claude/settings.json` | `.claude/settings.json` | Registers the usage guard hook; merge into an existing file without dropping its hooks |
+| `.codex/agents/` | `.codex/agents/` | Codex custom agents: roleless tier presets (including a lean code worker), read-only role presets, and an `explorer` override |
+| `.codex/hooks.json` | `.codex/hooks.json` | Registers the same usage guard for Codex (`--client codex`, readings from Codex's own session logs); merge without dropping existing hooks |
 | `presets/codex-config.toml` | Merge into `.codex/config.toml` only when compatible | Optional working-default executor settings; preserve unrelated settings |
 | `docs/engineering/AI_ORCHESTRATION.md` | Same path | Delegation tiers, model preferences, context handoff, verification |
 | `docs/engineering/SUBAGENT_DUTIES.md` | Same path | The only policy file an executor reads: duties, compact structured result, usage checkpoint format, data handling |
@@ -53,9 +55,9 @@ Each skill's `SKILL.md` defines its trigger and workflow. Installation alone doe
 
 The two tool-backed skills use only the Python 3.9+ standard library from inside their skill directories, are copied with `.agents/skills/`, and need no per-project setup; without Python their instructions degrade to ordinary commands. Local artifacts go to `.agent-local/` (ignored by Git, retained 14 days / 50 MB for logs). Only the six listed skills are bundled. User-global skills or plugins available in the maintainer's session are not transferred or guaranteed in a destination. Discover the actual skill catalog there; add another portable skill only for a demonstrated reusable need, with its canonical resources and adapters.
 
-The orchestrator and working executor have distinct responsibilities. The fixed working defaults remain GPT-6.1 Sol medium and Sonnet 5.5 high, with GPT-6 Luna max and Haiku 5.5 high for tier-1 collection and mechanical work; [AI_ORCHESTRATION.md](docs/engineering/AI_ORCHESTRATION.md) owns orchestrator settings, model tables, tier gates, and launch details. The Claude tier presets are `haiku-high`, `sonnet-high`, `sonnet-high-lean`, `opus-medium`, `opus-high`, and `opus-max`; the predeclared role presets are `reviewer`, `verifier`, `scout`, and an `Explore` override. Select coherent assignments before scheduling them; dependent stages may be delegated sequentially. Most assignments are tier 1 or tier 2; stronger models answer one narrow question each, then ordinary follow-up returns to the working default. There is no prescribed agent count or artificial limit.
+The orchestrator and working executor have distinct responsibilities. The fixed working defaults remain GPT-6.1 Sol medium and Sonnet 5.5 high, with GPT-6 Luna max and Haiku 5.5 high for tier-1 collection and mechanical work; [AI_ORCHESTRATION.md](docs/engineering/AI_ORCHESTRATION.md) owns orchestrator settings, model tables, tier gates, and launch details. The Claude tier presets are `haiku-high`, `sonnet-high`, `sonnet-high-lean`, `opus-medium`, `opus-high`, and `opus-max`; the predeclared role presets are `reviewer`, `verifier`, `scout`, and an `Explore` override. The Codex custom agents mirror them: `luna_max`, `sol_medium`, `sol_medium_lean`, `sol_high`, `astra_high`, and the roles `reviewer`, `verifier`, `scout`, and an `explorer` override. Select coherent assignments before scheduling them; dependent stages may be delegated sequentially. Most assignments are tier 1 or tier 2; stronger models answer one narrow question each, then ordinary follow-up returns to the working default. There is no prescribed agent count or artificial limit.
 
-Check actual session capabilities and relevant overrides before launching. Stored preferences and optional defaults do not prove which settings executed or override client restrictions. The Codex fragment is kept outside `.codex/` so maintaining this source does not silently activate project settings.
+Check actual session capabilities and relevant overrides before launching. Stored preferences and optional defaults do not prove which settings executed or override client restrictions. The Codex `config.toml` fragment is kept outside `.codex/` so maintaining this source does not silently activate project settings; `.codex/agents/` only offers agents, and Codex runs `.codex/hooks.json` only after the user reviews and trusts it.
 
 ## Usage
 

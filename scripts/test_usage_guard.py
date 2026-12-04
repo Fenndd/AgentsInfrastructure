@@ -731,5 +731,107 @@ class SilenceTests(GuardCase):
         self.assertTrue((root / ".agent-local" / "usage" / "active" / "S9__ag1.json").exists())
 
 
+def codex_line(pct, resets_at, at, window=300, key="primary"):
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at))
+    limits = {"primary": None, "secondary": None, "limit_id": "codex"}
+    limits[key] = {"used_percent": pct, "window_minutes": window, "resets_at": resets_at}
+    return json.dumps({"timestamp": stamp, "type": "event_msg",
+                       "payload": {"type": "token_count", "info": None, "rate_limits": limits}})
+
+
+class CodexTests(GuardCase):
+    """`--client codex`: readings from Codex session logs, `.codex/agents` read-only rule, transcript-based subagents."""
+
+    def setUp(self):
+        super().setUp()
+        self.chome = os.path.join(self.temp.name, "codex-home")
+        self.day = Path(self.chome, "sessions", time.strftime("%Y/%m/%d", time.localtime(NOW)))
+        self.day.mkdir(parents=True)
+        self.main_log = self.day / "rollout-main.jsonl"
+
+    def log_reading(self, pct, path=None, at=NOW - 30, resets_at=RESET, **kw):
+        path = Path(path or self.main_log)
+        with path.open("a", encoding="utf-8") as f:
+            f.write('{"type":"session_meta"}\n' + codex_line(pct, resets_at, at, **kw) + "\n")
+        return str(path)
+
+    def ccall(self, event="PostToolUse", sid="C1", aid=None, atype=None, transcript=None, tool="Bash", **extra):
+        data = {"hook_event_name": event, "session_id": sid, "tool_name": tool, **extra}
+        if transcript:
+            data["transcript_path"] = str(transcript)
+        if aid:
+            data.update(agent_id=aid, agent_type=atype or "default")
+        return ug.handle(data, self.root, self.home, now=NOW, spawn=lambda *a: self.spawned.append(a), windows=True,
+                         hooks_dir=str(HOOKS), client="codex", chome=self.chome)
+
+    def test_reading_from_newest_token_count(self):
+        self.log_reading(50, at=NOW - 600)
+        self.log_reading(93, at=NOW - 60)
+        r = ug.codex_reading({}, self.chome, NOW)
+        self.assertEqual((r["pct"], r["resets_at"], r["source"]), (93.0, float(RESET), "codex-log"))
+
+    def test_only_five_hour_window_and_fresh_readings_count(self):
+        self.log_reading(99, window=10080)
+        self.assertIsNone(ug.codex_reading({}, self.chome, NOW))
+        self.log_reading(95, key="secondary")
+        self.assertEqual(ug.codex_reading({}, self.chome, NOW)["pct"], 95.0)
+        self.assertIsNone(ug.codex_reading({}, self.chome, NOW + ug.CODEX_MAX_AGE + 100))
+
+    def test_no_log_is_silent_and_never_spawns(self):
+        self.assertIsNone(self.ccall())
+        self.assertEqual(self.spawned, [])
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".agent-local", "usage", "active")))
+
+    def test_main_notice_and_codex_reading_ignores_claude_reading(self):
+        self.reading(99)  # a Claude reading is another account and must not count for Codex
+        self.log_reading(40)
+        self.assertIsNone(self.ccall())
+        self.log_reading(92)
+        self.assertIn("orchestrator.md", self.text(self.ccall()))
+        self.assertEqual(self.spawned, [])
+
+    def test_subagent_with_agent_id_gets_own_checkpoint(self):
+        self.log_reading(95)
+        out = self.text(self.ccall("SubagentStart", aid="a1", atype="sol_medium"))
+        self.assertIn(os.path.join("C1", "a1.md"), out)
+
+    def test_other_transcript_without_agent_id_is_a_subagent(self):
+        self.log_reading(95)
+        sub = self.day / "rollout-sub.jsonl"
+        self.log_reading(95, path=sub)
+        self.ccall("SessionStart", transcript=self.main_log)
+        self.assertIn("orchestrator.md", self.text(self.ccall(transcript=self.main_log)))
+        out = self.text(self.ccall(transcript=sub))
+        self.assertIn(os.path.join("C1", "t-rollout-sub.md"), out)
+        self.assertNotIn("orchestrator.md", out)
+
+    def test_read_only_codex_agents_are_silent(self):
+        self.log_reading(95)
+        d = Path(self.root, ".codex", "agents")
+        d.mkdir(parents=True)
+        (d / "rev.toml").write_text('name = "reviewer"\ndescription = "Tier 2 read-only reviewer."\n', encoding="utf-8")
+        (d / "w.toml").write_text('name = "worker2"\ndescription = "Tier 2 worker."\n', encoding="utf-8")
+        self.assertIsNone(self.ccall("SubagentStart", aid="r1", atype="reviewer"))
+        self.assertIsNone(self.ccall("SubagentStart", aid="e1", atype="explorer"))  # built-in, no project file
+        self.assertIsNotNone(self.ccall("SubagentStart", aid="w1", atype="worker2"))
+        self.assertIsNotNone(self.ccall("SubagentStart", aid="d1", atype="default"))
+        (d / "explorer.toml").write_text('name = "explorer"\ndescription = "Writes things."\n', encoding="utf-8")
+        self.assertIsNotNone(self.ccall("SubagentStart", aid="e2", atype="explorer"))
+
+    def test_commit_line_for_argv_command(self):
+        self.log_reading(95)
+        self.ccall()
+        Path(ug.checkpoint_path(self.root, "C1", None)).parent.mkdir(parents=True, exist_ok=True)
+        out = self.ccall(tool="shell", tool_input={"command": ["bash", "-lc", "git commit -m x"]})
+        self.assertIn("Commit made", self.text(out))
+
+    def test_project_agents_are_read_only_by_description(self):
+        root = HOOKS.parent.parent
+        for name in ("reviewer", "verifier", "scout", "explorer"):
+            self.assertTrue(ug.read_only_agent(str(root), name, "codex"), name)
+        for name in ("luna_max", "sol_medium", "sol_medium_lean", "sol_high", "astra_high"):
+            self.assertFalse(ug.read_only_agent(str(root), name, "codex"), name)
+
+
 if __name__ == "__main__":
     unittest.main()

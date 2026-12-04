@@ -20,11 +20,11 @@ The selected main-session orchestrators are GPT-6.1 Sol at low effort in Codex a
 
 The orchestrator interprets the request, coordinates dependencies, assigns work, checks evidence, and owns integration and the final report. It may delegate a bounded integration stage, contract analysis, planning question, or independent review when that requires reasoning it cannot reliably supply. Responsibility for concurrency, security, or cross-component correctness does not oblige it to personally implement those changes. Product behavior remains governed by confirmed requirements and the user's decision authority.
 
-Executors perform most substantive engineering work at the working default, including normal implementation judgment, multi-file changes, debugging, design comparisons, and review. Tier-1 executors supply facts, locations, inventories, check outputs, and precisely specified edits that feed that work. They may choose implementation details within the brief and existing requirements. Report new product requirements or significant unapproved decisions as proposals. Implementation stays roleless: the brief defines the role and the tier follows difficulty. Role profiles are limited to the predeclared set in [Role Profiles](#role-profiles). Do not bundle unrelated work into one stronger-model assignment.
+Executors perform most substantive engineering work at the working default, including normal implementation judgment, multi-file changes, debugging, design comparisons, and review. Tier-1 executors supply facts, locations, inventories, check outputs, and precisely specified edits that feed that work. They may choose implementation details within the brief and existing requirements. Report new product requirements or significant unapproved decisions as proposals. Implementation stays roleless: the brief defines the role and the tier follows difficulty. Role profiles are limited to the predeclared sets in [Role Profiles](#role-profiles) and [Codex Agents](#codex-agents). Do not bundle unrelated work into one stronger-model assignment.
 
 ## Choosing a Tier
 
-Every assignment has one tier, chosen for that assignment rather than for a wave, batch, or parent task. Choose the lowest tier whose description fits. Most assignments are tier 1 or tier 2. Tiers 3 and 4 answer one narrow question with a stronger model; they never carry a feature, module, broad review, or audit. A stronger model given a broad assignment spends its capacity on routine work that a lower tier does equally well, so keep it for the part that actually needs it.
+Every assignment has one tier, chosen for that assignment rather than for a wave, batch, or parent task. Choose the lowest tier whose description fits. Most assignments are tier 1 or tier 2. Tiers 3 and 4 answer one narrow question with a stronger model or effort; they never carry a feature, module, broad review, or audit. A stronger model given a broad assignment spends its capacity on routine work that a lower tier does equally well, so keep it for the part that actually needs it.
 
 | Tier | Use for the delegated task |
 | --- | --- |
@@ -107,11 +107,35 @@ These fixed combinations concern development executors, not product models. They
 | 3 | GPT-6.1 Sol (`gpt-6.1-sol`) | high |
 | 4 | GPT-6 Astra (`gpt-6-astra`) | high |
 
-When the collaboration tool supports per-agent overrides, pass both `model` and `reasoning_effort` from the selected row with `fork_turns: "none"`. In that interface a full-history fork inherits the parent and does not accept overrides; recheck the actual schema if it changes. Do not assume that fork behavior describes every Codex surface.
-
-Supporting Codex clients also offer `[agents]` defaults and project custom-agent files under `.codex/agents/`. The optional source template `presets/codex-config.toml` sets only the working-default executor; merge it into a destination's `.codex/config.toml` through the transfer procedure after checking support. It does not set the orchestrator, grant permissions, enable tools, or cap agents. Custom-agent settings can take precedence over requested settings; inspect applicable configuration if a mismatch appears. See [official subagent configuration](https://learn.chatgpt.com/docs/agent-configuration/subagents). Settings supplement explicit routing and do not prove what executed.
-
 Do not change tier to match the parent or silently substitute another model. Luna always uses max. Sol high is reserved for its tier-3 question; Astra requires the tier-4 gate.
+
+### Codex Agents
+
+The project custom agents in [.codex/agents/](../../.codex/agents/) carry the table's model and effort, so selecting an agent by name applies the tier without per-call overrides; according to the [official subagent configuration](https://learn.chatgpt.com/docs/agent-configuration/subagents) a custom agent's `model` and `model_reasoning_effort` take precedence. Ask for the agent by name in the delegation request. Where the collaboration tool takes per-agent overrides instead, pass both `model` and `reasoning_effort` from the selected row with `fork_turns: "none"`; a full-history fork inherits the parent and does not accept overrides. Recheck the actual schema if it changes.
+
+| Agent | Tier | Model | Effort | Use |
+| --- | --- | --- | --- | --- |
+| `luna_max` | 1 | `gpt-6-luna` | max | Roleless collection and mechanical work. |
+| `sol_medium` | 2 | `gpt-6.1-sol` | medium | Roleless working default with every tool; fallback for work that needs apps, plugins or memories. |
+| `sol_medium_lean` | 2 | `gpt-6.1-sol` | medium | Preferred roleless code worker: apps, plugins and memories off. |
+| `sol_high` | 3 | `gpt-6.1-sol` | high | One narrow tier-3 question. |
+| `astra_high` | 4 | `gpt-6-astra` | high | Only after the tier-4 gate. |
+| `reviewer` | 2 | `gpt-6.1-sol` | medium | Independent review of a change or unit with a falsifiable check per finding. |
+| `verifier` | 2 | `gpt-6.1-sol` | medium | Confirm or reject one finding or claim; the brief carries the claim, the rule it rests on and the sources. |
+| `scout` | 1 | `gpt-6-luna` | max | Search and fact collection with read-only commands. |
+| `explorer` | 1 | `gpt-6-luna` | max | Project override of the built-in `explorer`, which otherwise inherits the parent's settings; equivalent to `scout`. |
+
+The same rules as for the Claude presets apply: implementation stays roleless, a role is added only by the test in [Role Profiles](#role-profiles), and long procedures live in skills. Differences in Codex, from its documentation at the time of writing:
+
+- **No per-agent tool list or sandbox.** A custom agent cannot set `sandbox_mode`, `approval_policy` or `mcp_servers`; it inherits the parent's. The only lever is `[features]`: the lean worker and the role agents turn off `apps`, `plugins` and `memories`. Read-only roles are read-only by instruction only, and say "read-only" in their `description`, which the usage guard uses to keep them silent. When read-only must be enforced, run the parent session read-only.
+- **Name skills explicitly** for the lean and role agents, as for the Claude lean worker; if a lean agent reports a missing capability, continue on `sol_medium` with that reason.
+- **Verify before relying on it.** The client's agent display or session log shows the model and effort that actually ran; check it at the first launch of each agent. A changed agent file may need a new session.
+
+The optional `presets/codex-config.toml` sets `[agents]` defaults to the working default for subagents launched without a named agent. Merge it into a destination's `.codex/config.toml` through the transfer procedure after checking support. It does not set the orchestrator, grant permissions, enable tools, or cap agents. Settings supplement explicit routing and do not prove what executed.
+
+### Codex Usage
+
+The [usage guard](USAGE_GUARD.md) also serves Codex through `.codex/hooks.json`, with readings from Codex's own session logs. The checkpoint format, the orchestrator duties at a notice and resume from checkpoints are the same as in [Context and Usage](#context-and-usage); checkpoints are shared by both clients in `.agent-local/checkpoints/`, so a session in either client can resume the other's unfinished units. What Codex does by itself after a usage-limit refusal is not documented here: persist accepted units at once, do not retry in a loop, and continue after the reset or when the user decides. Compaction rewrites the context and invalidates the cached prefix; if progress or cache reuse stalls after repeated compactions, stop and start a fresh session from the persisted state instead of compacting again (one public report, a watch item). Where available, `/status` shows context use and rate limits.
 
 ## Choosing a Model in Claude Code
 

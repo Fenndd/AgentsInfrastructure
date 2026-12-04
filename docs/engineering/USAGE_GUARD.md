@@ -1,6 +1,6 @@
 # Usage Guard
 
-Work often stops at the account's 5-hour usage limit, and the agents that continue afterwards spend a lot re-checking state. The usage guard makes every agent persist its state shortly before the limit and lets the next run resume from those records. It acts automatically in every session of a project that has it installed; the user only opens a session as usual. The checkpoint format is in [SUBAGENT_DUTIES.md](SUBAGENT_DUTIES.md#usage-checkpoints); delegation rules are in [AI_ORCHESTRATION.md](AI_ORCHESTRATION.md#context-and-usage).
+Work often stops at the account's 5-hour usage limit in Claude Code and Codex, and the agents that continue afterwards spend a lot re-checking state. The usage guard makes every agent persist its state shortly before the limit and lets the next run resume from those records. It acts automatically in every session of a project that has it installed; the user only opens a session as usual. The checkpoint format is in [SUBAGENT_DUTIES.md](SUBAGENT_DUTIES.md#usage-checkpoints); delegation rules are in [AI_ORCHESTRATION.md](AI_ORCHESTRATION.md#context-and-usage).
 
 ## Parts
 
@@ -10,6 +10,7 @@ Work often stops at the account's 5-hour usage limit, and the agents that contin
 | `.claude/hooks/usage_guard.py` | The hook: standard library only, about 60–85 ms per call including interpreter start (the shell start comes on top), never blocks, denies or asks, any error means no output |
 | `.claude/hooks/usage_reader.py` | Detached reader: one read-only `/usage` reading from the signed-in Claude CLI, written to `%LOCALAPPDATA%\agent-usage\reading.json` |
 | `.claude/hooks/setup_usage_reader.py` | One-time per-machine setup (below) |
+| `.codex/hooks.json` | Registers the same hook for Codex with `--client codex` for the same five events (see [Codex](#codex)) |
 | `.claude/hooks/usage_guard.json` | Optional, not shipped: `{"threshold": 90, "renotice_after_calls": 6, "max_notices": 3, "refresh_after_calls": 15, "max_refreshes": 5, "enabled": true}` (those are the defaults; `max_refreshes` 0 turns refresh and commit lines off); `.agent-local/usage/config.json` overrides it locally |
 
 ## How it works
@@ -49,9 +50,21 @@ The reading starts the signed-in CLI in the probe folder, which must be trusted 
 - Live Desktop run through the registered POSIX command: the orchestrator and its executors wrote checkpoints after the notice; a resume session read them, skipped accepted units, found committed work through git and continued only the unfinished ones.
 - `/usage` read: both CLI 2.1.211 and 2.1.336 parsed correctly; without the isolation flags 2.1.336 showed a startup dialog, which the reader refuses without sending keys.
 
+## Codex
+
+The same `usage_guard.py` serves Codex when started with `--client codex` from `.codex/hooks.json`. Notices, checkpoints, acknowledgement, refresh, commit lines and resume are the same, and so is `.agent-local/` (shared with Claude sessions of the project). The differences:
+
+- **Reading.** Codex records its plan limits in its own session logs: each `token_count` event carries `rate_limits` with `used_percent`, `window_minutes` and `resets_at` (epoch seconds). The hook reads the end of the hook's `transcript_path` and of the newest logs under `$CODEX_HOME/sessions/` (default `~/.codex`) for today and the two days before, and uses the newest 5-hour window (`window_minutes` 300, `primary` or `secondary`) no older than 6 hours. There is no reader process, no setup and no operating-system limit; a Codex reading never mixes with the Claude `reading.json`, which belongs to another account. Without a reading the hook is silent.
+- **Registration and trust.** Codex runs project hooks only in a trusted project and only after the user reviews and trusts them (`/hooks`); a changed hook needs a new review. `command` runs through a POSIX shell from the repository root found by `git rev-parse`; `commandWindows` runs `python -I -S .claude/hooks/usage_guard.py --client codex` relative to the session's working directory, so a Windows session started in a subfolder gets no notices.
+- **Agents.** `SubagentStart` and `SubagentStop` carry `agent_id` and `agent_type`. Whether `PostToolUse` inside a subagent carries `agent_id` is not documented, so in Codex mode a call without `agent_id` whose `transcript_path` differs from the main session's (recorded at its first `SessionStart` or `UserPromptSubmit`) counts as a subagent with the id `t-<log name>`; without a recorded main transcript it counts as the main agent.
+- **Read-only agents.** Codex has no per-agent tool list. A project agent in `.codex/agents/` whose `description` says "read-only", and the built-in `explorer` without a project file of that name, get no notice.
+- **Shell tools.** The commit line also recognises Codex shell tool names and argv-form commands.
+
+Verified offline only (2026-12-04): the reading format against one machine's Codex 0.173 session logs, and synthetic tests. Not verified: a live Codex run with the hooks trusted, hook firing and `additionalContext` delivery inside Codex subagents, and the `commandWindows` shell.
+
 ## Limits
 
-- The reader is Windows-only, depends on how the CLI renders `/usage`, and fails closed after a rendering change. The hook is silent elsewhere.
+- The Claude reader is Windows-only, depends on how the CLI renders `/usage`, and fails closed after a rendering change; the Claude hook is silent elsewhere. The Codex reading depends on the session-log format and is silent when it changes.
 - The reading is account-wide and only as fresh as the last read; a jump past the threshold between reads is noticed at the next one. Statusline `rate_limits` was not available in Desktop in testing.
 - A notice arrives at the agent's next tool call; an agent that only thinks, or waits, receives nothing until then. A model may still ignore a notice; the checkpoint is then missing and resume falls back to normal verification.
 - Subagents run in an isolated worktree write checkpoints under that worktree's `.agent-local/`, which may be cleaned with it.

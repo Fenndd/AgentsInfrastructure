@@ -12,7 +12,13 @@ State lives in `<project>/.agent-local/` (ignored by Git); the reading is shared
 `%LOCALAPPDATA%\\agent-usage\\reading.json`:
   {"pct": 91.0, "resets_at": <epoch>, "window": "5h-<epoch>", "read_at": <epoch>, "source": "cli-usage"}
 Any other writer (for example a user's statusline script) may produce the same file; `window` may be omitted.
+
+With `--client codex` (registered in `.codex/hooks.json`) the same logic serves Codex: the reading comes from the
+`rate_limits` of the newest `token_count` event in Codex's own session logs (`$CODEX_HOME/sessions`, the hook's
+`transcript_path` first), so no reader process or setup is needed; read-only agents are `.codex/agents/*.toml` files
+whose description says "read-only", and the built-in `explorer`.
 """
+import calendar
 import json
 import os
 import re
@@ -35,8 +41,13 @@ FORMAT_DOC = "docs/engineering/SUBAGENT_DUTIES.md#usage-checkpoints"
 WRITE_TOOLS = ("write", "edit", "notebookedit")
 BUILTIN_READ_ONLY = ("Explore", "Plan")  # built-in agent types without file-writing tools
 COMMIT = re.compile(r"\bgit\s+commit\b")
-SHELL_TOOLS = ("Bash", "PowerShell")
+SHELL_TOOLS = ("Bash", "PowerShell", "shell", "local_shell", "exec_command", "unified_exec")
 FINISHED = "(agent finished; its final state is in orchestrator.md and git)"
+CLIENTS = ("claude", "codex")
+CODEX_BUILTIN_READ_ONLY = ("explorer",)
+CODEX_TAIL = 512 * 1024  # bytes read from the end of a Codex session log when looking for the newest rate_limits
+CODEX_MAX_AGE = 6 * 3600  # a Codex reading older than this is not used
+FIVE_HOURS = 300  # minutes
 
 
 def safe(value):
@@ -127,6 +138,77 @@ def load_config(root):
         if isinstance(d.get("enabled"), bool):
             cfg["enabled"] = d["enabled"]
     return cfg
+
+
+def codex_home(env=None):
+    env = os.environ if env is None else env
+    return env.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+
+
+def iso_epoch(value):
+    try:
+        return float(calendar.timegm(time.strptime(value[:19], "%Y-%m-%dT%H:%M:%S")))  # the log's UTC timestamp
+    except (TypeError, ValueError):
+        return None
+
+
+def codex_logs(data, chome, now):
+    """The hook's own transcript first, then the newest session logs of today and the two days before (account-wide)."""
+    found = []
+    tp = data.get("transcript_path")
+    if isinstance(tp, str) and tp and os.path.isfile(tp):
+        found.append(tp)
+    for back in (0, 1, 2):
+        day = os.path.join(chome, "sessions", time.strftime("%Y/%m/%d", time.localtime(now - back * DAY)))
+        try:
+            names = [os.path.join(day, n) for n in os.listdir(day) if n.endswith(".jsonl")]
+        except OSError:
+            continue
+        found += sorted(names, key=lambda n: mtime(n) or 0, reverse=True)[:3]
+    return list(dict.fromkeys(found))[:6]
+
+
+def codex_limit(line):
+    """(read_at, pct, resets_at) of the 5-hour window in one Codex `token_count` log line, or None."""
+    try:
+        event = json.loads(line)
+        limits = event["payload"]["rate_limits"]
+        read_at = iso_epoch(event.get("timestamp"))
+    except (ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(limits, dict) or read_at is None:
+        return None
+    for key in ("primary", "secondary"):
+        w = limits.get(key)
+        if isinstance(w, dict) and w.get("window_minutes") == FIVE_HOURS and num(w.get("used_percent")) \
+                and num(w.get("resets_at")) and 0 <= w["used_percent"] <= 100:
+            return read_at, float(w["used_percent"]), float(w["resets_at"])
+    return None
+
+
+def codex_reading(data, chome, now):
+    """The newest 5-hour reading in Codex's session logs, in the shape of `read_reading`; None when there is none."""
+    best = None
+    for path in codex_logs(data, chome, now):
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - CODEX_TAIL))
+                lines = f.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            if '"rate_limits"' in line and '"token_count"' in line:
+                hit = codex_limit(line)
+                if hit:
+                    if best is None or hit[0] > best[0]:
+                        best = hit
+                    break
+    if best is None or now - best[0] > CODEX_MAX_AGE:
+        return None
+    read_at, pct, resets_at = best
+    return {"pct": pct, "resets_at": resets_at, "read_at": read_at, "window": f"5h-{int(resets_at) // 60}",
+            "source": "codex-log"}
 
 
 def read_reading(home):
@@ -369,23 +451,51 @@ def frontmatter_tools(root, atype):
     return None
 
 
-def read_only_agent(root, atype):
+def codex_agent_description(root, atype):
+    """The `description` of the project Codex agent named `atype` (file name or `name` field), '' without a
+    description, None when no project file defines it."""
+    d = os.path.join(root, ".codex", "agents")
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".toml"))
+    except OSError:
+        return None
+    names.sort(key=lambda n: n != safe(atype) + ".toml")
+    for n in names:
+        try:
+            with open(os.path.join(d, n), "r", encoding="utf-8", errors="replace") as f:
+                text = f.read(16384)
+        except OSError:
+            continue
+        name = re.search(r'^name\s*=\s*["\']([^"\']*)["\']', text, re.M)
+        if (name.group(1) if name else n[:-5]) != atype:
+            continue
+        desc = re.search(r'^description\s*=\s*["\']([^"\'\n]*)["\']', text, re.M)
+        return desc.group(1) if desc else ""
+    return None
+
+
+def read_only_agent(root, atype, client="claude"):
     """True for a subagent that cannot write a checkpoint: its definition lists tools and none of Write, Edit,
     NotebookEdit (Bash alone does not count), or it is the built-in Explore or Plan with no project file giving it
     write tools. Its result returns to the orchestrator, which records it."""
     if not atype:
         return False
+    if client == "codex":  # Codex has no per-agent tool list: the project file's description declares the role
+        desc = codex_agent_description(root, atype)
+        if desc is None:
+            return atype in CODEX_BUILTIN_READ_ONLY
+        return "read-only" in desc.lower()
     tools = frontmatter_tools(root, atype)
     if tools is None:
         return atype in BUILTIN_READ_ONLY and not os.path.isfile(os.path.join(root, ".claude", "agents", safe(atype) + ".md"))
     return not any(t in WRITE_TOOLS for t in tools)
 
 
-def agent_step(st, root, sid, aid, reading, cfg, now, event, data=None, atype=None):
+def agent_step(st, root, sid, aid, reading, cfg, now, event, data=None, atype=None, client="claude"):
     """Decide the limit, refresh or commit notice for one agent; mutates its state. Returns notice text or None."""
     if not reading or reading["resets_at"] <= now or reading["pct"] < cfg["threshold"]:
         return None
-    if aid and read_only_agent(root, atype):
+    if aid and read_only_agent(root, atype, client):
         return None  # cannot write a checkpoint; its result returns to the orchestrator
     wins = st.setdefault("windows", {})
     w = wins.setdefault(reading["window"], {"n": 0, "notice_at": None, "calls": 0, "acked": False})
@@ -400,6 +510,8 @@ def agent_step(st, root, sid, aid, reading, cfg, now, event, data=None, atype=No
     commit = False
     if not aid and w["n"] and data and data.get("tool_name") in SHELL_TOOLS:
         cmd = (data.get("tool_input") or {}).get("command") if isinstance(data.get("tool_input"), dict) else None
+        if isinstance(cmd, list):  # Codex may pass argv, for example ["bash", "-lc", "git commit ..."]
+            cmd = " ".join(str(x) for x in cmd)
         commit = isinstance(cmd, str) and bool(COMMIT.search(cmd))
     if not w["acked"]:
         if w["n"] == 0:
@@ -531,7 +643,7 @@ def prune(root, now):
                     pass
 
 
-def update_agent(data, root, spath, sid, aid, atype, event, reading, cfg, now):
+def update_agent(data, root, spath, sid, aid, atype, event, reading, cfg, now, client="claude"):
     """The locked part of one hook call: register the agent, mark it done, resume and limit notices. Returns [notice]."""
     st = read_json(spath) or {"session_id": sid, "agent_id": aid, "role": "subagent" if aid else "main",
                               "agent_type": atype, "first_seen": now, "windows": {}}
@@ -552,7 +664,7 @@ def update_agent(data, root, spath, sid, aid, atype, event, reading, cfg, now):
             log(root, {"decision": "resume_notice", "event": event})
     if event in ("PostToolUse", "SubagentStart") and data.get("tool_name") not in HANDBACK_TOOLS:
         before = json.dumps(st.get("windows"), sort_keys=True)
-        note = agent_step(st, root, sid, aid, reading, cfg, now, event, data, atype)
+        note = agent_step(st, root, sid, aid, reading, cfg, now, event, data, atype, client)
         if note:
             notices.append(note)
             log(root, {"decision": "limit_notice", "event": event, "role": st["role"], "pct": reading["pct"]})
@@ -563,8 +675,26 @@ def update_agent(data, root, spath, sid, aid, atype, event, reading, cfg, now):
     return notices
 
 
-def handle(data, root, home=None, now=None, spawn=None, windows=None, hooks_dir=None):
+def codex_subagent_id(root, sid, event, data):
+    """Codex: an agent id for a call without `agent_id` whose transcript is not the main session's. The main transcript
+    is the first one seen at SessionStart or UserPromptSubmit; without it every such call is the main agent's."""
+    tp = data.get("transcript_path")
+    if not isinstance(tp, str) or not tp:
+        return None
+    path = os.path.join(store(root), "codex-main", safe(sid) + ".json")
+    main = (read_json(path) or {}).get("transcript_path")
+    if main is None and event in ("SessionStart", "UserPromptSubmit"):
+        atomic_write_json(path, {"transcript_path": tp})
+        return None
+    if main is None or os.path.normcase(main) == os.path.normcase(tp):
+        return None
+    return "t-" + safe(os.path.splitext(os.path.basename(tp))[0])[-36:]
+
+
+def handle(data, root, home=None, now=None, spawn=None, windows=None, hooks_dir=None, client="claude", chome=None):
     """Process one hook input; returns the hook output dict or None. Pure of stdout; injectable for tests."""
+    if client not in CLIENTS:
+        return None
     now = time.time() if now is None else now
     home = agent_home() if home is None else home
     windows = (os.name == "nt") if windows is None else windows
@@ -578,11 +708,18 @@ def handle(data, root, home=None, now=None, spawn=None, windows=None, hooks_dir=
     cfg = load_config(root)
     if not cfg["enabled"]:
         return None
-    reading = read_reading(home)
-    can_read = reader_ready(home, hooks_dir, windows)
+    if client == "codex":
+        if not aid:
+            aid = codex_subagent_id(root, sid, event, data)
+        reading = codex_reading(data, codex_home() if chome is None else chome, now)
+        can_read = False  # Codex writes its own readings into its session logs; there is no reader to start
+    else:
+        reading = read_reading(home)
+        can_read = reader_ready(home, hooks_dir, windows)
     spath = os.path.join(active_dir(root), f"{safe(sid)}__{safe(aid or 'main')}.json")
     if reading is None and not can_read:
-        log(root, {"decision": "no_reading_source", "windows": windows}, once_key="no_reading_source")
+        log(root, {"decision": "no_reading_source", "client": client, "windows": windows},
+            once_key="no_reading_source_" + client)
         return None  # nothing to read and nothing to spawn (not set up, or not Windows): silent, no state written
 
     notices = []
@@ -590,7 +727,7 @@ def handle(data, root, home=None, now=None, spawn=None, windows=None, hooks_dir=
     token = take_lock(lock_path, time.time(), STATE_LOCK_STALE, wait=STATE_LOCK_WAIT)
     if token:  # not acquired: skip silently, no notice is better than a duplicate
         try:
-            notices = update_agent(data, root, spath, sid, aid, atype, event, reading, cfg, now)
+            notices = update_agent(data, root, spath, sid, aid, atype, event, reading, cfg, now, client)
         finally:
             drop_lock(lock_path, token)
 
@@ -609,13 +746,15 @@ def handle(data, root, home=None, now=None, spawn=None, windows=None, hooks_dir=
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": "\n".join(notices)}}
 
 
-def main():
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    client = argv[argv.index("--client") + 1] if "--client" in argv[:-1] else "claude"
     try:
         data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         if not isinstance(data, dict):
             return
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        out = handle(data, root)
+        out = handle(data, root, client=client)
         if out:
             sys.stdout.write(json.dumps(out))
     except Exception:  # noqa: BLE001 - a guard must never disturb the session
