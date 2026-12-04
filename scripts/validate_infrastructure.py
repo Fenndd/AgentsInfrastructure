@@ -53,7 +53,7 @@ REQUIRED_SOURCES = {
     ".gitignore", "docs/engineering/AI_ORCHESTRATION.md", "docs/engineering/USAGE_GUARD.md",
     "docs/engineering/DEVELOPMENT_WORKFLOW.md", "docs/engineering/TASK_FORMAT.md",
     "docs/engineering/SUBAGENT_DUTIES.md",
-    "docs/engineering/AI_INFRASTRUCTURE_EVALUATION.md", "presets/codex-config.toml",
+    "presets/codex-config.toml",
 }
 
 

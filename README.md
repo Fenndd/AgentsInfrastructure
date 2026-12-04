@@ -3,14 +3,14 @@
 A reusable process template for AI-assisted software development with Claude Code, Codex and Gemini CLI.
 
 - **Problem:** AI coding agents work well only with clear rules, task boundaries and verification. Writing these rules again for every repository leads to drift between projects.
-- **What it provides:** one canonical set of repository rules, a task format with acceptance criteria, a development and review workflow, model and effort routing for subagents, six portable skills, an automatic usage-limit checkpoint hook, and a behavioral evaluation procedure.
+- **What it provides:** one canonical set of repository rules, a task format with acceptance criteria, a development and review workflow, model and effort routing for subagents, six portable skills, and an automatic usage-limit checkpoint hook.
 - **How it is used:** the agent transfers the payload into a product repository on request and records a provenance receipt there. A standard-library Python checker verifies links, adapter drift and preset consistency (see [Maintenance and Verification](#maintenance-and-verification)).
 
 Own content is MIT-licensed ([LICENSE](LICENSE)); bundled third-party skills keep their licenses ([NOTICE.md](NOTICE.md)).
 
 This folder is the source template for the user's AI-assisted development infrastructure. Maintain reusable instructions and processes here, then transfer them to an existing or new project when the user requests it. No concrete product is developed here.
 
-The infrastructure contains shared repository rules, task and verification workflows, task-based model routing, Claude Code model/effort presets, reusable skills, a usage guard hook, and a behavioral evaluation procedure. An optional Codex configuration fragment supplies executor defaults in compatible clients. It does not install clients, configure accounts, or enable tools and permissions. Active user and session instructions take precedence.
+The infrastructure contains shared repository rules, task and verification workflows, task-based model routing, Claude Code model/effort presets, reusable skills, and a usage guard hook. An optional Codex configuration fragment supplies executor defaults in compatible clients. It does not install clients, configure accounts, or enable tools and permissions. Active user and session instructions take precedence.
 
 ## Transfer Payload
 
@@ -32,7 +32,6 @@ Paths in the destination are relative to its project root.
 | `docs/engineering/USAGE_GUARD.md` | Same path | Automatic checkpoint before the 5-hour usage limit and resume from checkpoints: mechanism, one-time setup, verified facts, limits |
 | `docs/engineering/DEVELOPMENT_WORKFLOW.md` | Same path | From request to result, checks, decisions, handoff |
 | `docs/engineering/TASK_FORMAT.md` | Same path | Milestones, task files, dependencies, acceptance and status format |
-| `docs/engineering/AI_INFRASTRUCTURE_EVALUATION.md` | Same path | Repeatable routing scenarios, evidence levels, and comparison method |
 | `.editorconfig` | `.editorconfig` | Shared text-formatting defaults; merge with existing settings |
 | `.gitattributes` | `.gitattributes` | Text and line-ending defaults; merge with existing settings |
 | `.gitignore` | Merge relevant rules into `.gitignore` | Local secrets, client overrides, worktrees, `.agent-local/` artifacts, personal editor state |
@@ -79,12 +78,6 @@ python -B scripts/validate_infrastructure.py
 python -B -m unittest discover -s scripts -p 'test_*.py' -v
 ```
 
-The [checker tests](scripts/test_validate_infrastructure.py), [command-digest tests](scripts/test_command_digest.py), [review-checkpoint tests](scripts/test_review_checkpoint.py) and the [two-installation test](scripts/test_install_integration.py) use disposable synthetic fixtures to verify detection of broken links, metadata/configuration drift, and accidental mutation. These are infrastructure checks, not a product runtime test suite. The checker does not establish client loading, model execution, or effective usage savings. Use [the behavioral evaluation procedure](docs/engineering/AI_INFRASTRUCTURE_EVALUATION.md) for those questions and keep experiment records in the test destination. Report actual checks and limitations.
+The [checker tests](scripts/test_validate_infrastructure.py), [command-digest tests](scripts/test_command_digest.py), [review-checkpoint tests](scripts/test_review_checkpoint.py) and the [two-installation test](scripts/test_install_integration.py) use disposable synthetic fixtures to verify detection of broken links, metadata/configuration drift, and accidental mutation. These are infrastructure checks, not a product runtime test suite. The checker does not establish client loading, model execution, or effective usage savings. Evaluation procedures, measurement tools and research notes for improving the infrastructure live in the `research` branch, not in `master`. Report actual checks and limitations.
 
 The [usage guard](docs/engineering/USAGE_GUARD.md) hooks and reader are payload; their tests ([`test_usage_guard.py`](scripts/test_usage_guard.py), [`test_usage_reader.py`](scripts/test_usage_reader.py)) are source-only, offline, and use synthetic readings, sessions and screens. They never start the CLI.
-
-The source-only [usage summarizer](scripts/usage_summary.py) reads Claude Code session logs read-only and prints content-free aggregates (requests, token counters by model and source, context size, fan-out, tool-output volume, refused requests) for the [cost comparison protocol](docs/engineering/AI_INFRASTRUCTURE_EVALUATION.md#cost-comparison-protocol). Its [tests](scripts/test_usage_summary.py) use synthetic logs. Store its output with the experiment, not in this source.
-
-```powershell
-python -B scripts/usage_summary.py <copy-of-session-log-directory>
-```
