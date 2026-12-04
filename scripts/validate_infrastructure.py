@@ -7,6 +7,7 @@ client loaded instructions or supports a model. Run with Python 3.11 or newer.
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import re
 import sys
@@ -24,15 +25,34 @@ CODEX_ROWS = [
 CLAUDE_ROWS = [
     ("1", "haiku-high", "Haiku 5.5", "high"),
     ("2", "sonnet-high", "Sonnet 5.5", "high"),
+    ("2", "sonnet-high-lean", "Sonnet 5.5", "high"),
     ("3", "opus-medium", "Opus 5.5", "medium"),
     ("3", "opus-high", "Opus 5.5", "high"),
     ("4", "opus-max", "Opus 5.5", "max"),
 ]
+# Predeclared role presets: (name, tier, model, effort, tools). Read-only roles
+# must not list a writing tool; their policy table is compared with these rows.
+ROLE_ROWS = [
+    ("reviewer", "2", "Sonnet 5.5", "high", ("Read", "Grep", "Glob", "Bash")),
+    ("verifier", "2", "Sonnet 5.5", "medium", ("Read", "Grep", "Glob", "Bash")),
+    ("scout", "1", "Haiku 5.5", "high", ("Read", "Grep", "Glob")),
+    ("Explore", "1", "Haiku 5.5", "high", ("Read", "Grep", "Glob")),
+]
+LEAN_TOOLS = ("Read", "Edit", "Write", "Bash", "Grep", "Glob")
+WRITING_TOOLS = {"Edit", "Write", "NotebookEdit"}
+# Always-loaded or executor-loaded files stay small; rarely used rules live in
+# on-demand documents and skills. Byte budgets guard against regrowth.
+CONTEXT_BUDGETS = {
+    "templates/AGENTS.md": 8000,
+    "docs/engineering/SUBAGENT_DUTIES.md": 4000,
+    ".claude/agents/*.md": 1300,
+}
 REQUIRED_SOURCES = {
     "templates/AGENTS.md", "CLAUDE.md", "GEMINI.md", ".agents/skills/",
-    ".claude/skills/", ".claude/agents/", ".editorconfig", ".gitattributes",
-    ".gitignore", "docs/engineering/AI_ORCHESTRATION.md",
+    ".claude/skills/", ".claude/agents/", ".claude/hooks/", ".claude/settings.json", ".editorconfig", ".gitattributes",
+    ".gitignore", "docs/engineering/AI_ORCHESTRATION.md", "docs/engineering/USAGE_GUARD.md",
     "docs/engineering/DEVELOPMENT_WORKFLOW.md", "docs/engineering/TASK_FORMAT.md",
+    "docs/engineering/SUBAGENT_DUTIES.md",
     "docs/engineering/AI_INFRASTRUCTURE_EVALUATION.md", "presets/codex-config.toml",
 }
 
@@ -75,7 +95,7 @@ def check_links(root: Path) -> list[str]:
     errors = []
     for document in sorted(root.rglob("*.md")):
         relative = document.relative_to(root)
-        if any(part in {".git", "node_modules", "__pycache__", ".venv"} for part in relative.parts):
+        if any(part in {".git", "node_modules", "__pycache__", ".venv", ".agent-local"} for part in relative.parts)                 or relative.parts[0] == "temp":  # ignored local working folders are not part of the source
             continue
         for line, destination in inline_links(document.read_text(encoding="utf-8-sig")):
             target = local_target(document, destination)
@@ -173,12 +193,18 @@ def check_routing(root: Path) -> list[str]:
     claude = [tuple(row[:4]) for row in table_rows(text, "| Tier | Preset | Model | Effort | Selection within tier |") if len(row) == 5]
     if claude != CLAUDE_ROWS:
         errors.append("Claude policy table differs from approved tier/preset/model/effort combinations")
+    roles = [(row[0], row[1], row[2], row[3], tuple(c.strip() for c in row[4].split(","))) for row in
+             table_rows(text, "| Preset | Tier | Model | Effort | Tools | Use |") if len(row) == 6]
+    if roles != ROLE_ROWS:
+        errors.append("Claude role-preset table differs from approved role/tier/model/effort/tools combinations")
     directory = root / ".claude/agents"
-    expected_names = {row[1] for row in CLAUDE_ROWS}
+    expected_names = {row[1] for row in CLAUDE_ROWS} | {row[0] for row in ROLE_ROWS}
     actual_names = {p.stem for p in directory.glob("*.md")}
     if actual_names != expected_names:
         errors.append("Claude preset inventory must be exactly: " + ", ".join(sorted(expected_names)))
-    for _, name, model, effort in claude:
+    presets = [(name, model, effort, LEAN_TOOLS if name == "sonnet-high-lean" else None) for _, name, model, effort in claude]
+    presets += [(name, model, effort, tools) for name, _, model, effort, tools in ROLE_ROWS]
+    for name, model, effort, tools in presets:
         path = directory / f"{name}.md"
         if not path.is_file():
             errors.append(f"Claude preset missing: {name}")
@@ -188,6 +214,12 @@ def check_routing(root: Path) -> list[str]:
             fixed_model = "claude-" + model.lower().replace(" ", "-").replace(".", "-")
             if any(values.get(key) != value for key, value in (("name", name), ("model", fixed_model), ("effort", effort))):
                 errors.append(f"Claude preset {name}: name/model/effort differs from policy")
+            if tools is not None:
+                actual = tuple(c.strip() for c in values.get("tools", "").split(",") if c.strip())
+                if actual != tools:
+                    errors.append(f"Claude preset {name}: tools allowlist differs from policy")
+                if name in {row[0] for row in ROLE_ROWS} and (WRITING_TOOLS & set(actual)):
+                    errors.append(f"Claude preset {name}: read-only role lists a writing tool")
         except ValueError as exc:
             errors.append(f"Claude preset {name}: {exc}")
     config = root / "presets/codex-config.toml"
@@ -207,9 +239,64 @@ def check_routing(root: Path) -> list[str]:
     return sorted(set(errors))
 
 
+def check_context(root: Path) -> list[str]:
+    errors = []
+    for pattern, limit in CONTEXT_BUDGETS.items():
+        for path in sorted(root.glob(pattern)):
+            size = len(path.read_bytes())
+            if size > limit:
+                errors.append(f"{path.relative_to(root).as_posix()}: {size} bytes exceeds always-loaded budget {limit}")
+    for path in sorted((root / ".claude/agents").glob("*.md")):
+        text = path.read_text(encoding="utf-8-sig")
+        if "SUBAGENT_DUTIES.md" not in text or "common sections" in text:
+            errors.append(f"{path.relative_to(root).as_posix()}: executor profile must point to SUBAGENT_DUTIES.md, not the full policy")
+    ignore = root / ".gitignore"
+    if ignore.exists() and ".agent-local/" not in ignore.read_text(encoding="utf-8-sig").splitlines():
+        errors.append(".gitignore: missing .agent-local/ for local logs and checkpoints")
+    return errors
+
+
+USAGE_GUARD_EVENTS = ("SessionStart", "UserPromptSubmit", "SubagentStart", "SubagentStop", "PostToolUse")
+
+
+def check_hooks(root: Path) -> list[str]:
+    """The project's hook settings must be valid JSON, point at existing hook files and register the usage guard."""
+    path = root / ".claude/settings.json"
+    if not path.is_file():
+        return []
+    try:
+        hooks = json.loads(path.read_text(encoding="utf-8-sig")).get("hooks", {})
+    except (json.JSONDecodeError, AttributeError) as exc:
+        return [f".claude/settings.json: invalid JSON or shape: {exc}"]
+    errors = []
+    registered = set()
+    for event, groups in (hooks.items() if isinstance(hooks, dict) else []):
+        for group in groups if isinstance(groups, list) else []:
+            for hook in group.get("hooks", []) if isinstance(group, dict) else []:
+                command = hook.get("command", "") if isinstance(hook, dict) else ""
+                for match in re.finditer(r"\.claude/hooks/([\w.-]+)", command):
+                    if not (root / ".claude/hooks" / match[1]).is_file():
+                        errors.append(f".claude/settings.json: {event} hook file missing: .claude/hooks/{match[1]}")
+                    elif match[1] == "usage_guard.py":
+                        registered.add(event)
+    if (root / ".claude/hooks/usage_guard.py").is_file():
+        errors += [f".claude/settings.json: usage_guard.py is not registered for {e}" for e in USAGE_GUARD_EVENTS if e not in registered]
+    return errors
+
+
+def check_skill_scripts(root: Path) -> list[str]:
+    """Skill-referenced scripts must exist inside the skill so a copy of .agents/skills/ is complete."""
+    errors = []
+    for skill in sorted((root / ".agents/skills").glob("*/SKILL.md")):
+        for match in re.finditer(r"\.agents/skills/([\w-]+)/(scripts/[\w./-]+\.py)", skill.read_text(encoding="utf-8-sig")):
+            if not (root / ".agents/skills" / match[1] / match[2]).is_file():
+                errors.append(f"{skill.relative_to(root).as_posix()}: referenced script missing: {match[0]}")
+    return errors
+
+
 def validate(root: Path) -> list[str]:
     errors = []
-    for check in (check_payload, check_skills, check_routing, check_links):
+    for check in (check_payload, check_skills, check_routing, check_links, check_context, check_skill_scripts, check_hooks):
         errors.extend(check(root))
     return errors
 

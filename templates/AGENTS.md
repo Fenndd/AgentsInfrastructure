@@ -16,11 +16,7 @@
 
 ## Task Context
 
-Before executing each task, review the applicable repository instructions and the available skill catalog, including project-local and user-global skills. Reassess applicability when the task scope changes.
-
-- For each applicable skill, read its complete `SKILL.md` before performing the work it governs. Follow thin entrypoints to their canonical instructions. Read supporting references required for the selected workflow; load other resources only as needed.
-- Use the supplied skill names, descriptions, and paths for selection. Do not routinely rescan skill directories or read every skill. If the catalog is unavailable or appears incomplete, inspect discovery metadata in the relevant skill locations and report any unresolved discovery limitation.
-- Briefly identify the skills used and their purpose when starting to use them. If none applies, proceed under the repository instructions. Skill guidance does not override explicit user instructions or authorize additional actions.
+Before each task, check the applicable repository instructions and the skill catalog (project-local and user-global), and reassess if scope changes. Read a skill's complete `SKILL.md` before the work it governs, following thin entrypoints to the canonical file; load its references only as needed. Do not rescan skill directories routinely; if the catalog seems incomplete, inspect discovery metadata and report the limitation. Briefly name the skills you use. Skills never override explicit user instructions or authorize extra actions.
 
 Do not read all documentation automatically. Choose relevant sources from the actual project. The paths below are conventions, not a claim that these files already exist:
 
@@ -48,7 +44,13 @@ Add project-specific source pointers as they become available. Do not invent req
 
 ## Subagents
 
-For substantial work, use the project-local `model-routing` skill in Codex and Claude Code and follow `docs/engineering/AI_ORCHESTRATION.md`. Identify coherent results to delegate before deciding which can run in parallel; dependent stages can be delegated sequentially. Keep the orchestrator responsible for coordination, evidence, and integration. Choose the lowest fitting tier for each assignment: tier-1 executors handle search, fact collection, and mechanical work, and working-default executors perform most substantive engineering work. Give a stronger model only one narrow stated question, never a feature or broad review, then return routine work to the working default. Every brief states its tier, boundaries, criteria/checks, and the requirement to read the common policy sections. Return compact evidence or direct assigned-file changes. Do not set agent quotas, artificial limits, or permanent role profiles. Active tool and session limits take precedence.
+For substantial work, use the `model-routing` skill and `docs/engineering/AI_ORCHESTRATION.md`: delegate coherent results at the lowest fitting tier, size fan-out by distinct results, and keep orchestration and integration with the orchestrator. Every brief states tier, boundaries, criteria and checks, and tells the executor to read only `docs/engineering/SUBAGENT_DUTIES.md`. Executors return a compact structured result, not logs. Do not set agent quotas. Implementation stays roleless; use a predeclared role preset in `.claude/agents/` only for its recurring task, and add a role only by the test in the orchestration policy. Active tool and session limits take precedence. On a `[usage guard]` notice (see `docs/engineering/USAGE_GUARD.md`) or a usage-limit refusal, write your checkpoint (format in `docs/engineering/SUBAGENT_DUTIES.md`), launch only planned units, record each new subagent in `orchestrator.md`, and continue. After a reset or in a fresh session read `.agent-local/checkpoints/` first, do not re-verify accepted units, and resume the interrupted session or run instead of relaunching finished work.
+
+## Command Output and Review State
+
+- Keep command output bounded with the project's native quiet options and a targeted extraction first, preserving the command's true exit status. The opt-in `command-digest` skill keeps full logs locally for a repeated noisy command when that is not enough; a project-local wrapper is never required by default and is adopted only after validation shows an end-to-end benefit in this project. No project command list is shipped.
+- Reviews split across reviewers or modules use the `review-checkpoint` skill so an interruption resumes only missing work and changed sources invalidate old results. Independent verification is never skipped to save usage; the orchestrator checking a finding directly from its cited lines counts as one.
+- Local logs, observations and checkpoints live in `.agent-local/`, which is ignored by Git. Never commit raw command output.
 
 ## Project Skills
 

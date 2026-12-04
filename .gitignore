@@ -8,6 +8,9 @@
 CLAUDE.local.md
 .claude/worktrees/
 
+# Local agent artifacts: command logs, observations, review checkpoints (may hold secrets; never commit).
+.agent-local/
+
 # Personal editor settings and operating-system metadata.
 .idea/
 .vscode/

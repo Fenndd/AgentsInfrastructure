@@ -18,9 +18,17 @@ POLICY = """# Synthetic routing fixture
 | --- | --- | --- | --- | --- |
 | 1 | `haiku-high` | Haiku 5.5 | high | Collection. |
 | 2 | `sonnet-high` | Sonnet 5.5 | high | Default. |
+| 2 | `sonnet-high-lean` | Sonnet 5.5 | high | Lean code worker. |
 | 3 | `opus-medium` | Opus 5.5 | medium | Focused. |
 | 3 | `opus-high` | Opus 5.5 | high | Focused with limited checks. |
 | 4 | `opus-max` | Opus 5.5 | max | Exceptional. |
+
+| Preset | Tier | Model | Effort | Tools | Use |
+| --- | --- | --- | --- | --- | --- |
+| `reviewer` | 2 | Sonnet 5.5 | high | Read, Grep, Glob, Bash | Review. |
+| `verifier` | 2 | Sonnet 5.5 | medium | Read, Grep, Glob, Bash | Verify. |
+| `scout` | 1 | Haiku 5.5 | high | Read, Grep, Glob | Search. |
+| `Explore` | 1 | Haiku 5.5 | high | Read, Grep, Glob | Override. |
 """
 
 CODEX_FRAGMENT = '''[agents]
@@ -43,14 +51,22 @@ class ValidatorTests(unittest.TestCase):
 
     def routing_fixture(self):
         self.write("docs/engineering/AI_ORCHESTRATION.md", POLICY)
-        for name, model, effort in (
-            ("haiku-high", "claude-haiku-5-5", "high"),
-            ("sonnet-high", "claude-sonnet-5-5", "high"),
-            ("opus-medium", "claude-opus-5-5", "medium"),
-            ("opus-high", "claude-opus-5-5", "high"),
-            ("opus-max", "claude-opus-5-5", "max"),
+        lean = "Read, Edit, Write, Bash, Grep, Glob"
+        ro = "Read, Grep, Glob"
+        for name, model, effort, tools in (
+            ("haiku-high", "claude-haiku-5-5", "high", None),
+            ("sonnet-high", "claude-sonnet-5-5", "high", None),
+            ("sonnet-high-lean", "claude-sonnet-5-5", "high", lean),
+            ("opus-medium", "claude-opus-5-5", "medium", None),
+            ("opus-high", "claude-opus-5-5", "high", None),
+            ("opus-max", "claude-opus-5-5", "max", None),
+            ("reviewer", "claude-sonnet-5-5", "high", ro + ", Bash"),
+            ("verifier", "claude-sonnet-5-5", "medium", ro + ", Bash"),
+            ("scout", "claude-haiku-5-5", "high", ro),
+            ("Explore", "claude-haiku-5-5", "high", ro),
         ):
-            self.write(f".claude/agents/{name}.md", f"---\nname: {name}\nmodel: {model}\neffort: {effort}\n---\n")
+            extra = f"tools: {tools}\n" if tools else ""
+            self.write(f".claude/agents/{name}.md", f"---\nname: {name}\nmodel: {model}\neffort: {effort}\n{extra}---\nRead SUBAGENT_DUTIES.md.\n")
 
     def skills_fixture(self):
         self.write(".agents/skills/example/SKILL.md", '---\nname: "example"\ndescription: "Synthetic skill."\n---\n')
@@ -98,6 +114,19 @@ class ValidatorTests(unittest.TestCase):
         self.assertTrue(any("opus-high" in error for error in errors))
         self.assertTrue(any("inventory" in error for error in errors))
 
+    def test_role_preset_tools_and_read_only_drift(self):
+        self.routing_fixture()
+        path = self.root / ".claude/agents/scout.md"
+        path.write_text(path.read_text().replace("tools: Read, Grep, Glob", "tools: Read, Grep, Glob, Write"))
+        lean = self.root / ".claude/agents/sonnet-high-lean.md"
+        lean.write_text(lean.read_text().replace(", Glob", ""))
+        errors = checker.check_routing(self.root)
+        self.assertTrue(any("scout: tools allowlist" in error for error in errors))
+        self.assertTrue(any("scout: read-only role lists a writing tool" in error for error in errors))
+        self.assertTrue(any("sonnet-high-lean: tools allowlist" in error for error in errors))
+        self.write("docs/engineering/AI_ORCHESTRATION.md", POLICY.replace("| `verifier` | 2 | Sonnet 5.5 | medium", "| `verifier` | 2 | Sonnet 5.5 | high"))
+        self.assertTrue(any("role-preset table" in error for error in checker.check_routing(self.root)))
+
     def test_optional_config_fixed_defaults_and_invalid_toml(self):
         self.routing_fixture()
         self.write("presets/codex-config.toml", CODEX_FRAGMENT)
@@ -128,16 +157,51 @@ class ValidatorTests(unittest.TestCase):
         self.assertTrue(any("Codex policy" in error for error in errors))
         self.assertTrue(any("Claude policy" in error for error in errors))
 
+    def test_context_budget_profile_pointer_and_ignore_rule(self):
+        self.write("templates/AGENTS.md", "x" * 100)
+        self.write(".claude/agents/a.md", "---\nname: a\n---\nRead SUBAGENT_DUTIES.md.\n")
+        self.write(".gitignore", ".agent-local/\n")
+        self.assertEqual(checker.check_context(self.root), [])
+        self.write("templates/AGENTS.md", "x" * 9000)
+        self.write(".claude/agents/a.md", "---\nname: a\n---\nRead the common sections.\n")
+        self.write(".gitignore", "node_modules/\n")
+        errors = checker.check_context(self.root)
+        self.assertEqual(len(errors), 3, errors)
+
+    def test_hook_settings_must_be_valid_registered_and_point_at_existing_files(self):
+        import json
+        events = ("SessionStart", "UserPromptSubmit", "SubagentStart", "SubagentStop", "PostToolUse")
+        command = 'g="$CLAUDE_PROJECT_DIR/.claude/hooks/usage_guard.py"; o=$(python -I -S "$g" 2>/dev/null) || o=$(python3 -I -S "$g" 2>/dev/null) || o=; printf %s "$o"; exit 0'
+        entry = [{"hooks": [{"type": "command", "command": command}]}]
+        self.assertEqual(checker.check_hooks(self.root), [], "no settings file: nothing to check")
+        self.write(".claude/hooks/usage_guard.py", "")
+        self.write(".claude/settings.json", json.dumps({"hooks": {e: entry for e in events}}))
+        self.assertEqual(checker.check_hooks(self.root), [])
+        self.write(".claude/settings.json", json.dumps({"hooks": {e: entry for e in events[:-1]}}))
+        self.assertEqual(checker.check_hooks(self.root), [".claude/settings.json: usage_guard.py is not registered for PostToolUse"])
+        (self.root / ".claude/hooks/usage_guard.py").unlink()
+        self.write(".claude/settings.json", json.dumps({"hooks": {"PostToolUse": entry}}))
+        self.assertEqual(len(checker.check_hooks(self.root)), 1)
+        self.write(".claude/settings.json", "{not json")
+        self.assertIn("invalid JSON", checker.check_hooks(self.root)[0])
+
+    def test_skill_script_reference_must_exist_in_skill(self):
+        self.write(".agents/skills/s/SKILL.md", "Run `python .agents/skills/s/scripts/tool.py`.\n")
+        self.assertEqual(len(checker.check_skill_scripts(self.root)), 1)
+        self.write(".agents/skills/s/scripts/tool.py")
+        self.assertEqual(checker.check_skill_scripts(self.root), [])
+
     def test_payload_sources_and_validation_do_not_mutate_tree(self):
         self.routing_fixture()
         self.skills_fixture()
         self.write("presets/codex-config.toml", CODEX_FRAGMENT)
+        self.write(".gitignore", ".agent-local/\n")
         for source in checker.REQUIRED_SOURCES:
             path = self.root / source
             if source.endswith("/"):
                 path.mkdir(parents=True, exist_ok=True)
             elif not path.exists():
-                self.write(source)
+                self.write(source, "{}" if source.endswith(".json") else "")
         inventory = "| Source | Destination | Purpose |\n| --- | --- | --- |\n"
         inventory += "".join(f"| `{source}` | Same path | Fixture |\n" for source in sorted(checker.REQUIRED_SOURCES))
         self.write("README.md", inventory)
