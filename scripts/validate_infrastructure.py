@@ -325,10 +325,14 @@ def check_hooks(root: Path) -> list[str]:
     if not path.is_file():
         return []
     try:
-        hooks = json.loads(path.read_text(encoding="utf-8-sig")).get("hooks", {})
+        settings = json.loads(path.read_text(encoding="utf-8-sig"))
+        hooks = settings.get("hooks", {})
     except (json.JSONDecodeError, AttributeError) as exc:
         return [f".claude/settings.json: invalid JSON or shape: {exc}"]
     errors = []
+    # Source only (a destination has no presets/): the template sets 300k main-session compaction.
+    if (root / "presets/codex-config.toml").is_file() and settings.get("autoCompactWindow") != 300000:
+        errors.append('.claude/settings.json: expected "autoCompactWindow": 300000')
     registered = set()
     for event, groups in (hooks.items() if isinstance(hooks, dict) else []):
         for group in groups if isinstance(groups, list) else []:

@@ -248,6 +248,14 @@ class ValidatorTests(unittest.TestCase):
         self.write(".claude/settings.json", "{not json")
         self.assertIn("invalid JSON", checker.check_hooks(self.root)[0])
 
+    def test_source_settings_must_set_300k_auto_compaction(self):
+        import json
+        self.write("presets/codex-config.toml", CODEX_FRAGMENT)
+        self.write(".claude/settings.json", json.dumps({"hooks": {}}))
+        self.assertEqual(checker.check_hooks(self.root), ['.claude/settings.json: expected "autoCompactWindow": 300000'])
+        self.write(".claude/settings.json", json.dumps({"autoCompactWindow": 300000, "hooks": {}}))
+        self.assertEqual(checker.check_hooks(self.root), [])
+
     def test_skill_script_reference_must_exist_in_skill(self):
         self.write(".agents/skills/s/SKILL.md", "Run `python .agents/skills/s/scripts/tool.py`.\n")
         self.assertEqual(len(checker.check_skill_scripts(self.root)), 1)
@@ -264,7 +272,8 @@ class ValidatorTests(unittest.TestCase):
             if source.endswith("/"):
                 path.mkdir(parents=True, exist_ok=True)
             elif not path.exists():
-                self.write(source, "{}" if source.endswith(".json") else "")
+                self.write(source, ('{"autoCompactWindow": 300000}' if source == ".claude/settings.json" else "{}")
+                           if source.endswith(".json") else "")
         inventory = "| Source | Destination | Purpose |\n| --- | --- | --- |\n"
         inventory += "".join(f"| `{source}` | Same path | Fixture |\n" for source in sorted(checker.REQUIRED_SOURCES))
         self.write("README.md", inventory)
