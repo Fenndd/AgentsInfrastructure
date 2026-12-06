@@ -244,14 +244,18 @@ def check_routing(root: Path) -> list[str]:
     if config.exists():
         try:
             values = tomllib.loads(config.read_text(encoding="utf-8-sig"))
-            # This exact source fragment sets executor defaults only. Do not
-            # apply this restriction to a destination's general client config.
-            expected = {"agents": {
+            # This exact source fragment sets the compaction limit and executor
+            # defaults only. Do not apply this restriction to a destination's
+            # general client config.
+            expected = {"model_auto_compact_token_limit": 300000, "agents": {
                 "default_subagent_model": "gpt-6.1-sol",
                 "default_subagent_reasoning_effort": "medium",
-            }}
+            }, "features": {"sleep_tool": False, "multi_agent_v2": {
+                "min_wait_timeout_ms": 300000,
+                "default_wait_timeout_ms": 1800000,
+            }}}
             if values != expected:
-                errors.append("presets/codex-config.toml: expected only [agents] fixed gpt-6.1-sol / medium executor defaults")
+                errors.append("presets/codex-config.toml: expected only the 300k compaction limit, blocking agent waits and [agents] fixed gpt-6.1-sol / medium executor defaults")
         except tomllib.TOMLDecodeError as exc:
             errors.append(f"presets/codex-config.toml: invalid TOML: {exc}")
     return sorted(set(errors))

@@ -25,10 +25,10 @@ Paths in the destination are relative to its project root.
 | `.claude/skills/` | `.claude/skills/` | Thin adapters to the canonical skills |
 | `.claude/agents/` | `.claude/agents/` | Roleless tier presets (including a lean code worker), read-only role presets, and an `Explore` override |
 | `.claude/hooks/` | `.claude/hooks/` | Usage guard: hook, detached `/usage` reader and one-time setup script (the reader is Windows-only) |
-| `.claude/settings.json` | `.claude/settings.json` | Registers the usage guard hook; merge into an existing file without dropping its hooks |
+| `.claude/settings.json` | `.claude/settings.json` | Registers the usage guard hook and sets 300k auto-compaction (`autoCompactWindow`); merge into an existing file without dropping its hooks |
 | `.codex/agents/` | `.codex/agents/` | Codex custom agents: roleless tier presets (including a lean code worker), read-only role presets, and an `explorer` override |
 | `.codex/hooks.json` | `.codex/hooks.json` | Registers the same usage guard for Codex (`--client codex`, readings from Codex's own session logs); merge without dropping existing hooks |
-| `presets/codex-config.toml` | Merge into `.codex/config.toml` only when compatible | Optional working-default executor settings; preserve unrelated settings |
+| `presets/codex-config.toml` | Merge into `.codex/config.toml` only when compatible | Optional working-default executor settings, 300k auto-compaction and blocking agent waits; preserve unrelated settings |
 | `docs/engineering/AI_ORCHESTRATION.md` | Same path | Delegation tiers, model preferences, context handoff, verification |
 | `docs/engineering/SUBAGENT_DUTIES.md` | Same path | The only policy file an executor reads: duties, compact structured result, usage checkpoint format, data handling |
 | `docs/engineering/USAGE_GUARD.md` | Same path | Automatic checkpoint before the 5-hour usage limit and resume from checkpoints: mechanism, one-time setup, verified facts, limits |

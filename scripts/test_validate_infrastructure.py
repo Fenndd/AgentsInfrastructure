@@ -53,9 +53,18 @@ def codex_agent(name, model, effort, read_only=False, features=None):
     return (f'name = "{name}"\ndescription = "{desc}"\nmodel = "{model}"\nmodel_reasoning_effort = "{effort}"\n'
             f'developer_instructions = """Read SUBAGENT_DUTIES.md."""\n{feats}')
 
-CODEX_FRAGMENT = '''[agents]
+CODEX_FRAGMENT = '''model_auto_compact_token_limit = 300000
+
+[agents]
 default_subagent_model = "gpt-6.1-sol"
 default_subagent_reasoning_effort = "medium"
+
+[features]
+sleep_tool = false
+
+[features.multi_agent_v2]
+min_wait_timeout_ms = 300000
+default_wait_timeout_ms = 1800000
 '''
 
 
@@ -196,10 +205,13 @@ class ValidatorTests(unittest.TestCase):
             'approval_policy = "never"\n' + CODEX_FRAGMENT,
             'sandbox_mode = "workspace-write"\n' + CODEX_FRAGMENT,
             CODEX_FRAGMENT + '[permissions]\nnetwork = true\n',
+            CODEX_FRAGMENT.replace('limit = 300000', 'limit = 900000'),
+            CODEX_FRAGMENT.replace('sleep_tool = false', 'sleep_tool = true'),
+            CODEX_FRAGMENT.replace('min_wait_timeout_ms = 300000', 'min_wait_timeout_ms = 10000'),
         ):
             with self.subTest(fragment=fragment):
                 self.write("presets/codex-config.toml", fragment)
-                self.assertTrue(any("expected only [agents]" in error for error in checker.check_routing(self.root)))
+                self.assertTrue(any("expected only the 300k compaction limit" in error for error in checker.check_routing(self.root)))
 
     def test_policy_drift_detected_even_when_preset_is_also_changed(self):
         self.routing_fixture()
