@@ -34,6 +34,7 @@ POLICY = """# Synthetic routing fixture
 | Agent | Tier | Model | Effort | Use |
 | --- | --- | --- | --- | --- |
 | `luna_max` | 1 | `gpt-6-luna` | max | Collection. |
+| `luna_max_lean` | 1 | `gpt-6-luna` | max | Lean collection. |
 | `sol_medium` | 2 | `gpt-6.1-sol` | medium | Default. |
 | `sol_medium_lean` | 2 | `gpt-6.1-sol` | medium | Lean. |
 | `sol_high` | 3 | `gpt-6.1-sol` | high | Focused. |
@@ -42,22 +43,62 @@ POLICY = """# Synthetic routing fixture
 | `verifier` | 2 | `gpt-6.1-sol` | medium | Verify. |
 | `scout` | 1 | `gpt-6-luna` | max | Search. |
 | `explorer` | 1 | `gpt-6-luna` | max | Override. |
+
+| Tier | Gemini Model | Effort |
+| --- | --- | --- |
+| 1 | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | medium |
+| 2 | Gemini 4 Neon (`gemini-4-neon`) | medium |
+| 3 | Gemini 4 Neon (`gemini-4-neon`) | high |
+| 4 | Gemini 4 Carbon (`gemini-4-carbon`) | high |
+
+| Gemini CLI Agent | Tier | Model | Effort | Tools | Use |
+| --- | --- | --- | --- | --- | --- |
+| `hydrogen-medium` | 1 | `gemini-4-hydrogen` | medium | Inherited | Default. |
+| `hydrogen-medium-lean` | 1 | `gemini-4-hydrogen` | medium | `read_file, write_file, replace, grep_search, glob, run_shell_command` | Lean. |
+| `neon-medium` | 2 | `gemini-4-neon` | medium | Inherited | Exception. |
+| `neon-medium-lean` | 2 | `gemini-4-neon` | medium | `read_file, write_file, replace, grep_search, glob, run_shell_command` | Lean exception. |
+| `neon-high` | 3 | `gemini-4-neon` | high | Inherited | Focused. |
+| `carbon-high` | 4 | `gemini-4-carbon` | high | Inherited | Gate. |
+| `reviewer` | 2 | `gemini-4-neon` | medium | `read_file, grep_search, glob, run_shell_command` | Review. |
+| `verifier` | 2 | `gemini-4-neon` | medium | `read_file, grep_search, glob, run_shell_command` | Verify. |
+| `scout` | 1 | `gemini-4-hydrogen` | medium | `read_file, grep_search, glob` | Search. |
+| `codebase_investigator` | 1 | `gemini-4-hydrogen` | medium | `read_file, grep_search, glob` | Override. |
+
+| Antigravity Agent | Tier | Model | Tools | Use |
+| --- | --- | --- | --- | --- |
+| `hydrogen-medium` | 1 | `flash` | Inherited | Default. |
+| `hydrogen-medium-lean` | 1 | `flash` | `read_file, write_file, edit_file, run_command` | Lean. |
+| `neon-medium` | 2 | `inherit` | Inherited | Exception. |
+| `neon-medium-lean` | 2 | `inherit` | `read_file, write_file, edit_file, run_command` | Lean exception. |
+| `neon-high` | 3 | `pro` | Inherited | Focused. |
+| `carbon-high` | 4 | `pro` | Inherited | Gate. |
+| `reviewer` | 2 | `inherit` | `read_file, run_command` | Review. |
+| `verifier` | 2 | `inherit` | `read_file, run_command` | Verify. |
+| `scout` | 1 | `flash` | `read_file` | Search. |
 """
 
-LEAN_FEATURES = "\n[features]\napps = false\nplugins = false\nmemories = false\n"
+PROFILE_FEATURES = {
+    **{name: {"apps": False, "plugins": False, "memories": False}
+       for name in ("luna_max_lean", "sol_medium_lean", "reviewer", "verifier", "scout", "explorer")},
+}
+
+
+def feature_block(features):
+    fields = "\n".join(f"{key} = {str(value).lower()}" for key, value in features.items())
+    return f"\n[features]\n{fields}\n"
 
 
 def codex_agent(name, model, effort, read_only=False, features=None):
     desc = "Tier read-only role." if read_only else "Tier role."
-    feats = LEAN_FEATURES if features is None and (read_only or name.endswith("_lean")) else (features or "")
+    feats = feature_block(PROFILE_FEATURES[name]) if features is None and name in PROFILE_FEATURES else (features or "")
     return (f'name = "{name}"\ndescription = "{desc}"\nmodel = "{model}"\nmodel_reasoning_effort = "{effort}"\n'
             f'developer_instructions = """Read SUBAGENT_DUTIES.md."""\n{feats}')
 
 CODEX_FRAGMENT = '''model_auto_compact_token_limit = 300000
 
 [agents]
-default_subagent_model = "gpt-6.1-sol"
-default_subagent_reasoning_effort = "medium"
+default_subagent_model = "gpt-6-luna"
+default_subagent_reasoning_effort = "max"
 
 [features]
 sleep_tool = false
@@ -100,6 +141,32 @@ class ValidatorTests(unittest.TestCase):
             self.write(f".claude/agents/{name}.md", f"---\nname: {name}\nmodel: {model}\neffort: {effort}\n{extra}---\nRead SUBAGENT_DUTIES.md.\n")
         for name, _, model, effort, read_only in checker.CODEX_AGENT_ROWS:
             self.write(f".codex/agents/{name}.toml", codex_agent(name, model, effort, read_only))
+        for name, _, model, effort, tools, _ in checker.GEMINI_CLI_AGENT_ROWS:
+            extra = "tools:\n" + "".join(f"  - {t}\n" for t in tools) if tools else ""
+            self.write(f".gemini/agents/{name}.md", f"---\nname: {name}\nmodel: {model}\neffort: {effort}\n{extra}---\nRead SUBAGENT_DUTIES.md.\n")
+        for name, _, model, tools, _ in checker.ANTIGRAVITY_AGENT_ROWS:
+            extra = "tools:\n" + "".join(f"  - {t}\n" for t in tools) if tools else ""
+            self.write(f".agents/agents/{name}.md", f"---\nname: {name}\nmodel: {model}\nsubagent: true\n{extra}---\nRead SUBAGENT_DUTIES.md.\n")
+
+    def test_gemini_cli_and_antigravity_agent_drift(self):
+        self.routing_fixture()
+        self.assertEqual(checker.check_routing(self.root), [])
+        self.write(".gemini/agents/neon-high.md", "---\nname: neon-high\nmodel: gemini-4-neon\neffort: medium\n---\nRead SUBAGENT_DUTIES.md.\n")
+        self.write(".gemini/agents/scout.md", "---\nname: scout\nmodel: gemini-4-hydrogen\neffort: medium\ntools:\n  - read_file\n  - write_file\n---\nRead SUBAGENT_DUTIES.md.\n")
+        self.write(".gemini/agents/extra.md", "---\nname: extra\n---\nRead SUBAGENT_DUTIES.md.\n")
+        self.write(".agents/agents/reviewer.md", "---\nname: reviewer\nmodel: inherit\nsubagent: true\ntools:\n  - read_file\n  - edit_file\n---\nRead SUBAGENT_DUTIES.md.\n")
+        self.write(".agents/agents/neon-medium.md", "---\nname: neon-medium\nmodel: pro\nsubagent: true\n---\nRead SUBAGENT_DUTIES.md.\n")
+        errors = "\n".join(checker.check_routing(self.root))
+        for text in (
+            "Gemini CLI preset neon-high: name/model/effort differs",
+            "Gemini CLI preset scout: tools allowlist differs",
+            "Gemini CLI preset scout: read-only role lists a writing tool",
+            "Gemini CLI preset inventory must be exactly",
+            "Antigravity preset reviewer: tools allowlist differs",
+            "Antigravity preset reviewer: read-only role lists a writing tool",
+            "Antigravity preset neon-medium: name/model/subagent differs",
+        ):
+            self.assertIn(text, errors)
 
     def test_codex_agent_drift(self):
         self.routing_fixture()
@@ -114,6 +181,43 @@ class ValidatorTests(unittest.TestCase):
                      "scout: expected [features]", "inventory must be exactly", "extra.toml: name must equal",
                      "explorer.toml: invalid TOML"):
             self.assertIn(text, errors)
+
+    def test_tier_one_codex_agents_keep_luna_max_routing(self):
+        self.routing_fixture()
+        self.assertEqual(checker.check_routing(self.root), [])
+        for name in ("luna_max", "luna_max_lean"):
+            path = f".codex/agents/{name}.toml"
+            for model, effort in (("gpt-6.1-sol", "max"), ("gpt-6-luna", "high")):
+                with self.subTest(name=name, model=model, effort=effort):
+                    self.write(path, codex_agent(name, model, effort))
+                    errors = checker.check_routing(self.root)
+                    self.assertIn(f"Codex agent {name}: model/effort differs from policy", errors)
+                    self.write(path, codex_agent(name, "gpt-6-luna", "max"))
+
+    def test_lean_agents_disable_optional_categories(self):
+        self.routing_fixture()
+        self.assertEqual(checker.check_routing(self.root), [])
+        for name in ("luna_max_lean", "sol_medium_lean"):
+            with self.subTest(name=name):
+                row = next(row for row in checker.CODEX_AGENT_ROWS if row[0] == name)
+                self.write(f".codex/agents/{name}.toml",
+                           codex_agent(name, row[2], row[3], features=feature_block(
+                               {"apps": True, "plugins": False, "memories": False})))
+                errors = checker.check_routing(self.root)
+                self.assertIn(f"Codex agent {name}: expected [features] apps=false, plugins=false, memories=false", errors)
+
+    def test_codex_profiles_reject_unverified_fields_and_malformed_types(self):
+        self.routing_fixture()
+        self.write(".codex/agents/luna_max.toml",
+                   codex_agent("luna_max", "gpt-6-luna", "max") + "\nallowed_tools = []\n")
+        errors = checker.check_routing(self.root)
+        self.assertTrue(any("unsupported profile fields: allowed_tools" in error for error in errors))
+
+        profile = codex_agent("luna_max", "gpt-6-luna", "max").replace(
+            'description = "Tier role."', "description = 7")
+        self.write(".codex/agents/luna_max.toml", profile)
+        errors = checker.check_routing(self.root)
+        self.assertTrue(any("name, description and developer_instructions must be strings" in error for error in errors))
 
     def test_codex_hooks_registration(self):
         self.write(".claude/hooks/usage_guard.py")
@@ -191,8 +295,11 @@ class ValidatorTests(unittest.TestCase):
         self.routing_fixture()
         self.write("presets/codex-config.toml", CODEX_FRAGMENT)
         self.assertEqual(checker.check_routing(self.root), [])
-        self.write("presets/codex-config.toml", CODEX_FRAGMENT.replace('"medium"', '"high"'))
-        self.assertTrue(any("fixed gpt-6.1-sol" in error for error in checker.check_routing(self.root)))
+        old_sol_defaults = CODEX_FRAGMENT.replace('"gpt-6-luna"', '"gpt-6.1-sol"').replace('"max"', '"medium"')
+        self.write("presets/codex-config.toml", old_sol_defaults)
+        self.assertTrue(any("fixed gpt-6-luna / max" in error for error in checker.check_routing(self.root)))
+        self.write("presets/codex-config.toml", CODEX_FRAGMENT.replace('"max"', '"high"'))
+        self.assertTrue(any("fixed gpt-6-luna / max" in error for error in checker.check_routing(self.root)))
         self.write("presets/codex-config.toml", 'model = "unterminated')
         self.assertTrue(any("invalid TOML" in error for error in checker.check_routing(self.root)))
 

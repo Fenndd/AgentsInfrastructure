@@ -41,10 +41,11 @@ ROLE_ROWS = [
 LEAN_TOOLS = ("Read", "Edit", "Write", "Bash", "Grep", "Glob")
 # Codex custom agents in .codex/agents/: (name, tier, model, effort, read-only).
 # Codex has no per-agent tool list; a read-only role says "read-only" in its
-# description (the usage guard relies on that) and lean/role agents switch
-# off apps, plugins and memories.
+# description (the usage guard relies on that). Lean/role profiles can disable
+# optional categories; other tools and MCP servers remain parent-inherited.
 CODEX_AGENT_ROWS = [
     ("luna_max", "1", "gpt-6-luna", "max", False),
+    ("luna_max_lean", "1", "gpt-6-luna", "max", False),
     ("sol_medium", "2", "gpt-6.1-sol", "medium", False),
     ("sol_medium_lean", "2", "gpt-6.1-sol", "medium", False),
     ("sol_high", "3", "gpt-6.1-sol", "high", False),
@@ -55,7 +56,45 @@ CODEX_AGENT_ROWS = [
     ("explorer", "1", "gpt-6-luna", "max", True),
 ]
 CODEX_LEAN_FEATURES = {"apps": False, "plugins": False, "memories": False}
+CODEX_AGENT_FEATURES = {
+    **{row[0]: CODEX_LEAN_FEATURES for row in CODEX_AGENT_ROWS if row[4] or row[0].endswith("_lean")},
+}
+# Keep profile files to supported fields; do not imply per-agent MCP or tool
+# allowlists that the native custom-agent format does not expose.
+CODEX_PROFILE_FIELDS = {"name", "description", "model", "model_reasoning_effort", "developer_instructions", "features"}
+GEMINI_ROWS = [
+    ("1", "gemini-4-hydrogen", "medium"),
+    ("2", "gemini-4-neon", "medium"),
+    ("3", "gemini-4-neon", "high"),
+    ("4", "gemini-4-carbon", "high"),
+]
+GEMINI_CLI_LEAN_TOOLS = ("read_file", "write_file", "replace", "grep_search", "glob", "run_shell_command")
+GEMINI_CLI_AGENT_ROWS = [
+    ("hydrogen-medium", "1", "gemini-4-hydrogen", "medium", None, False),
+    ("hydrogen-medium-lean", "1", "gemini-4-hydrogen", "medium", GEMINI_CLI_LEAN_TOOLS, False),
+    ("neon-medium", "2", "gemini-4-neon", "medium", None, False),
+    ("neon-medium-lean", "2", "gemini-4-neon", "medium", GEMINI_CLI_LEAN_TOOLS, False),
+    ("neon-high", "3", "gemini-4-neon", "high", None, False),
+    ("carbon-high", "4", "gemini-4-carbon", "high", None, False),
+    ("reviewer", "2", "gemini-4-neon", "medium", ("read_file", "grep_search", "glob", "run_shell_command"), True),
+    ("verifier", "2", "gemini-4-neon", "medium", ("read_file", "grep_search", "glob", "run_shell_command"), True),
+    ("scout", "1", "gemini-4-hydrogen", "medium", ("read_file", "grep_search", "glob"), True),
+    ("codebase_investigator", "1", "gemini-4-hydrogen", "medium", ("read_file", "grep_search", "glob"), True),
+]
+ANTIGRAVITY_LEAN_TOOLS = ("read_file", "write_file", "edit_file", "run_command")
+ANTIGRAVITY_AGENT_ROWS = [
+    ("hydrogen-medium", "1", "flash", None, False),
+    ("hydrogen-medium-lean", "1", "flash", ANTIGRAVITY_LEAN_TOOLS, False),
+    ("neon-medium", "2", "inherit", None, False),
+    ("neon-medium-lean", "2", "inherit", ANTIGRAVITY_LEAN_TOOLS, False),
+    ("neon-high", "3", "pro", None, False),
+    ("carbon-high", "4", "pro", None, False),
+    ("reviewer", "2", "inherit", ("read_file", "run_command"), True),
+    ("verifier", "2", "inherit", ("read_file", "run_command"), True),
+    ("scout", "1", "flash", ("read_file",), True),
+]
 WRITING_TOOLS = {"Edit", "Write", "NotebookEdit"}
+GEMINI_WRITING_TOOLS = {"write_file", "replace", "edit_file"}
 # Always-loaded or executor-loaded files stay small; rarely used rules live in
 # on-demand documents and skills. Byte budgets guard against regrowth.
 CONTEXT_BUDGETS = {
@@ -63,10 +102,13 @@ CONTEXT_BUDGETS = {
     "docs/engineering/SUBAGENT_DUTIES.md": 4000,
     ".claude/agents/*.md": 1300,
     ".codex/agents/*.toml": 1800,
+    ".gemini/agents/*.md": 1300,
+    ".agents/agents/*.md": 1300,
 }
 REQUIRED_SOURCES = {
-    "templates/AGENTS.md", "CLAUDE.md", "GEMINI.md", ".agents/skills/",
-    ".claude/skills/", ".claude/agents/", ".claude/hooks/", ".claude/settings.json", ".codex/agents/", ".codex/hooks.json", ".editorconfig", ".gitattributes",
+    "templates/AGENTS.md", "CLAUDE.md", "GEMINI.md", ".agents/skills/", ".agents/agents/",
+    ".claude/skills/", ".claude/agents/", ".claude/hooks/", ".claude/settings.json",
+    ".codex/agents/", ".codex/hooks.json", ".gemini/agents/", ".editorconfig", ".gitattributes",
     ".gitignore", "docs/engineering/AI_ORCHESTRATION.md", "docs/engineering/USAGE_GUARD.md",
     "docs/engineering/DEVELOPMENT_WORKFLOW.md", "docs/engineering/TASK_FORMAT.md",
     "docs/engineering/SUBAGENT_DUTIES.md",
@@ -122,22 +164,37 @@ def check_links(root: Path) -> list[str]:
 
 
 def frontmatter(path: Path) -> dict[str, str]:
-    """Read the simple scalar frontmatter used by this source, without YAML deps."""
+    """Read the simple scalar and list frontmatter used by this source, without YAML deps."""
     text = path.read_text(encoding="utf-8-sig")
     match = re.match(r"\A---\s*\n(.*?)\n---(?:\s*\n|$)", text, re.S)
     if not match:
         raise ValueError("missing frontmatter")
-    values = {}
+    values: dict[str, str] = {}
+    list_key: str | None = None
+    list_items: list[str] = []
     for line in match[1].splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
+        item = re.match(r"^\s+-\s+(.+)$", line)
+        if item and list_key is not None:
+            entry = item[1].strip()
+            if len(entry) >= 2 and entry[0] == entry[-1] and entry[0] in "\"'":
+                entry = entry[1:-1]
+            list_items.append(entry)
+            values[list_key] = ", ".join(list_items)
+            continue
+        list_key = None
         key, separator, value = line.partition(":")
         if not separator:
             raise ValueError("unsupported frontmatter line")
+        key = key.strip()
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
-        values[key.strip()] = value
+        values[key] = value
+        if value == "":
+            list_key = key
+            list_items = []
     return values
 
 
@@ -240,6 +297,7 @@ def check_routing(root: Path) -> list[str]:
         except ValueError as exc:
             errors.append(f"Claude preset {name}: {exc}")
     errors += check_codex_agents(root, text)
+    errors += check_gemini_agents(root, text)
     config = root / "presets/codex-config.toml"
     if config.exists():
         try:
@@ -248,14 +306,14 @@ def check_routing(root: Path) -> list[str]:
             # defaults only. Do not apply this restriction to a destination's
             # general client config.
             expected = {"model_auto_compact_token_limit": 300000, "agents": {
-                "default_subagent_model": "gpt-6.1-sol",
-                "default_subagent_reasoning_effort": "medium",
+                "default_subagent_model": "gpt-6-luna",
+                "default_subagent_reasoning_effort": "max",
             }, "features": {"sleep_tool": False, "multi_agent_v2": {
                 "min_wait_timeout_ms": 300000,
                 "default_wait_timeout_ms": 1800000,
             }}}
             if values != expected:
-                errors.append("presets/codex-config.toml: expected only the 300k compaction limit, blocking agent waits and [agents] fixed gpt-6.1-sol / medium executor defaults")
+                errors.append("presets/codex-config.toml: expected only the 300k compaction limit, blocking agent waits and [agents] fixed gpt-6-luna / max executor defaults")
         except tomllib.TOMLDecodeError as exc:
             errors.append(f"presets/codex-config.toml: invalid TOML: {exc}")
     return sorted(set(errors))
@@ -279,11 +337,17 @@ def check_codex_agents(root: Path, policy: str) -> list[str]:
             continue
         if values.get("name") != path.stem:
             errors.append(f"{path.relative_to(root).as_posix()}: name must equal the file name")
+        unknown = set(values) - CODEX_PROFILE_FIELDS
+        if unknown:
+            errors.append(f"{path.relative_to(root).as_posix()}: unsupported profile fields: " + ", ".join(sorted(unknown)))
+        agents[path.stem] = values
         if any(not values.get(k) for k in ("name", "description", "developer_instructions")):
             errors.append(f"{path.relative_to(root).as_posix()}: name, description and developer_instructions are required")
+        if any(not isinstance(values.get(k), str) for k in ("name", "description", "developer_instructions")):
+            errors.append(f"{path.relative_to(root).as_posix()}: name, description and developer_instructions must be strings")
+            continue
         if "SUBAGENT_DUTIES.md" not in values.get("developer_instructions", ""):
             errors.append(f"{path.relative_to(root).as_posix()}: executor profile must point to SUBAGENT_DUTIES.md")
-        agents[path.stem] = values
     if set(agents) != {row[0] for row in CODEX_AGENT_ROWS}:
         errors.append("Codex agent inventory must be exactly: " + ", ".join(sorted(r[0] for r in CODEX_AGENT_ROWS)))
     for name, _, model, effort, read_only in CODEX_AGENT_ROWS:
@@ -292,10 +356,98 @@ def check_codex_agents(root: Path, policy: str) -> list[str]:
             continue
         if (values.get("model"), values.get("model_reasoning_effort")) != (model, effort):
             errors.append(f"Codex agent {name}: model/effort differs from policy")
+        if not isinstance(values.get("description"), str):
+            continue
         if ("read-only" in values.get("description", "").lower()) != read_only:
             errors.append(f"Codex agent {name}: description must {'' if read_only else 'not '}say read-only")
-        if (read_only or name.endswith("_lean")) and values.get("features") != CODEX_LEAN_FEATURES:
-            errors.append(f"Codex agent {name}: expected [features] apps, plugins and memories false")
+        expected_features = CODEX_AGENT_FEATURES.get(name)
+        if values.get("features") != expected_features:
+            if expected_features is None:
+                errors.append(f"Codex agent {name}: full preset must not declare [features]")
+            else:
+                expected = ", ".join(f"{key}={str(value).lower()}" for key, value in expected_features.items())
+                errors.append(f"Codex agent {name}: expected [features] {expected}")
+    return errors
+
+
+def check_gemini_agents(root: Path, policy: str) -> list[str]:
+    """Gemini policy tables, `.gemini/agents/*.md`, and `.agents/agents/*.md` must match approved rows."""
+    errors = []
+    gemini = []
+    for row in table_rows(policy, "| Tier | Gemini Model | Effort |"):
+        if len(row) == 3:
+            model = re.search(r"`([^`]+)`", row[1])
+            gemini.append((row[0], model[1] if model else row[1], row[2].split()[0]))
+    if gemini != GEMINI_ROWS:
+        errors.append("Gemini policy table differs from approved tier/model/effort combinations")
+
+    cli_table = []
+    for row in table_rows(policy, "| Gemini CLI Agent | Tier | Model | Effort | Tools | Use |"):
+        if len(row) == 6:
+            tools = None if row[4] == "Inherited" else tuple(c.strip() for c in row[4].split(",") if c.strip())
+            cli_table.append((row[0], row[1], row[2], row[3], tools))
+    if cli_table != [row[:5] for row in GEMINI_CLI_AGENT_ROWS]:
+        errors.append("Gemini CLI agent table differs from approved agent/tier/model/effort/tools combinations")
+
+    agy_table = []
+    for row in table_rows(policy, "| Antigravity Agent | Tier | Model | Tools | Use |"):
+        if len(row) == 5:
+            tools = None if row[3] == "Inherited" else tuple(c.strip() for c in row[3].split(",") if c.strip())
+            agy_table.append((row[0], row[1], row[2], tools))
+    if agy_table != [row[:4] for row in ANTIGRAVITY_AGENT_ROWS]:
+        errors.append("Antigravity agent table differs from approved agent/tier/model/tools combinations")
+
+    cli_dir = root / ".gemini/agents"
+    if cli_dir.is_dir():
+        expected_cli = {row[0] for row in GEMINI_CLI_AGENT_ROWS}
+        actual_cli = {p.stem for p in cli_dir.glob("*.md")}
+        if actual_cli != expected_cli:
+            errors.append("Gemini CLI preset inventory must be exactly: " + ", ".join(sorted(expected_cli)))
+        for name, _, model, effort, tools, read_only in GEMINI_CLI_AGENT_ROWS:
+            path = cli_dir / f"{name}.md"
+            if not path.is_file():
+                errors.append(f"Gemini CLI preset missing: {name}")
+                continue
+            try:
+                values = frontmatter(path)
+                if any(values.get(k) != v for k, v in (("name", name), ("model", model), ("effort", effort))):
+                    errors.append(f"Gemini CLI preset {name}: name/model/effort differs from policy")
+                actual_tools = tuple(c.strip() for c in values.get("tools", "").split(",") if c.strip())
+                if tools is None:
+                    if actual_tools:
+                        errors.append(f"Gemini CLI preset {name}: full preset must not declare tools")
+                elif actual_tools != tools:
+                    errors.append(f"Gemini CLI preset {name}: tools allowlist differs from policy")
+                if read_only and (GEMINI_WRITING_TOOLS & set(actual_tools)):
+                    errors.append(f"Gemini CLI preset {name}: read-only role lists a writing tool")
+            except ValueError as exc:
+                errors.append(f"Gemini CLI preset {name}: {exc}")
+
+    agy_dir = root / ".agents/agents"
+    if agy_dir.is_dir():
+        expected_agy = {row[0] for row in ANTIGRAVITY_AGENT_ROWS}
+        actual_agy = {p.stem for p in agy_dir.glob("*.md")}
+        if actual_agy != expected_agy:
+            errors.append("Antigravity preset inventory must be exactly: " + ", ".join(sorted(expected_agy)))
+        for name, _, model, tools, read_only in ANTIGRAVITY_AGENT_ROWS:
+            path = agy_dir / f"{name}.md"
+            if not path.is_file():
+                errors.append(f"Antigravity preset missing: {name}")
+                continue
+            try:
+                values = frontmatter(path)
+                if any(values.get(k) != v for k, v in (("name", name), ("model", model), ("subagent", "true"))):
+                    errors.append(f"Antigravity preset {name}: name/model/subagent differs from policy")
+                actual_tools = tuple(c.strip() for c in values.get("tools", "").split(",") if c.strip())
+                if tools is None:
+                    if actual_tools:
+                        errors.append(f"Antigravity preset {name}: full preset must not declare tools")
+                elif actual_tools != tools:
+                    errors.append(f"Antigravity preset {name}: tools allowlist differs from policy")
+                if read_only and (GEMINI_WRITING_TOOLS & set(actual_tools)):
+                    errors.append(f"Antigravity preset {name}: read-only role lists a writing tool")
+            except ValueError as exc:
+                errors.append(f"Antigravity preset {name}: {exc}")
     return errors
 
 
@@ -306,10 +458,11 @@ def check_context(root: Path) -> list[str]:
             size = len(path.read_bytes())
             if size > limit:
                 errors.append(f"{path.relative_to(root).as_posix()}: {size} bytes exceeds always-loaded budget {limit}")
-    for path in sorted((root / ".claude/agents").glob("*.md")):
-        text = path.read_text(encoding="utf-8-sig")
-        if "SUBAGENT_DUTIES.md" not in text or "common sections" in text:
-            errors.append(f"{path.relative_to(root).as_posix()}: executor profile must point to SUBAGENT_DUTIES.md, not the full policy")
+    for directory in (".claude/agents", ".gemini/agents", ".agents/agents"):
+        for path in sorted((root / directory).glob("*.md")):
+            text = path.read_text(encoding="utf-8-sig")
+            if "SUBAGENT_DUTIES.md" not in text or "common sections" in text:
+                errors.append(f"{path.relative_to(root).as_posix()}: executor profile must point to SUBAGENT_DUTIES.md, not the full policy")
     ignore = root / ".gitignore"
     if ignore.exists() and ".agent-local/" not in ignore.read_text(encoding="utf-8-sig").splitlines():
         errors.append(".gitignore: missing .agent-local/ for local logs and checkpoints")
